@@ -9,6 +9,15 @@ silently: every evolution goes through a `version` bump.
 
 ## [Unreleased]
 
+### Ajouté (post-0.1.2)
+
+- **Robustesse** : `parserfs` — plus d'écriture au-delà du mapping
+  dirent 64 Ko, plus de deadlock `..` à la racine ; `gnuai-api` — ligne de
+  requête > 4 Ko répond 414 (anti-deadlock), méthodes inconnues → 405,
+  longueurs de send_all corrigées, 404 avec chemin échappé en JSON
+- `tests/test_security_api.sh` : HTTP hostile (chemins cités/longs,
+  body 1 MiB, Content-Length menteur, méthode interdite)
+
 ### Modifié
 
 - **Reset de version à 0.1.0** : la v1.0.0 avait été coupée par le tail d'un
