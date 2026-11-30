@@ -39,7 +39,7 @@
 #include <sys/types.h>
 #include <unistd.h>
 
-#define DEFAULT_PORT 8080
+#define DEFAULT_PORT "8080"   /* string: printed with %s in usage */
 #define REQ_MAX (1u << 20)          /* 1 MiB request cap, like the nodes */
 #define NODE_READ_TIMEOUT_MS 3000
 
