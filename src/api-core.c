@@ -210,13 +210,30 @@ api_handle (const char *method, const char *path,
            && strcmp (path, "/autolearn") != 0
            && strcmp (path, "/metrics") != 0)
     {
-      char nf[600];
-      int n = snprintf (nf, sizeof nf,
-                        "{\"error\": \"not found\", \"path\": \"%s\"}", path);
-      if (n < 0 || (size_t) n >= sizeof nf)
-        n = 0;
+      /* the path is data, never JSON syntax: escape it */
+      char nf[1200];
+      size_t fn = 0;
+      const char *head = "{\"error\": \"not found\", \"path\": \"";
+      const char *tail = "\"}";
+      memcpy (nf + fn, head, strlen (head));
+      fn += strlen (head);
+      for (const unsigned char *pp = (const unsigned char *) path;
+           *pp != '\0' && fn + 7 < sizeof nf - 4; pp++)
+        {
+          if (*pp == '"' || *pp == '\\' || *pp < 0x20)
+            {
+              char tmp[8];
+              snprintf (tmp, sizeof tmp, "\\u%04x", *pp);
+              memcpy (nf + fn, tmp, 6);
+              fn += 6;
+            }
+          else
+            nf[fn++] = (char) *pp;
+        }
+      memcpy (nf + fn, tail, strlen (tail) + 1);
+      fn += strlen (tail);
       rbody = nf;
-      rlen = (size_t) n;
+      rlen = fn;
       code = 404; reason = "Not Found"; ctype = "application/json";
       goto respond;
     }
