@@ -195,9 +195,12 @@ error_t netfs_attempt_lookup (struct iouser *user, struct node *dir,
                     pthread_mutex_unlock (&dir->lock);
                     return ENOMEM;
                 }
-            pthread_mutex_lock (&pnp->lock);
             netfs_nref (pnp);
             *np = pnp;
+            if (pnp == dir)
+                return 0;   /* root's ".." is itself: dir stays locked,
+                               re-locking it would self-deadlock */
+            pthread_mutex_lock (&pnp->lock);
             pthread_mutex_unlock (&dir->lock);
             return 0;
         }
@@ -281,6 +284,11 @@ error_t netfs_get_dirents (struct iouser *cred, struct node *dir, int entry,
 
             size_t name_len = strlen (c->name);
             size_t reclen = DIRENT_LEN (name_len);
+
+            /* never write past the mmap'd DIRENTS_SIZE region, whatever
+               the child count or name lengths are */
+            if ((size_t) (p - start) + reclen > DIRENTS_SIZE)
+                break;
 
             struct dirent hdr;
             memset (&hdr, 0, sizeof hdr);

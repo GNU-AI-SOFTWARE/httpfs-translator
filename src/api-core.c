@@ -185,10 +185,24 @@ api_handle (const char *method, const char *path,
 {
   static char answer[API_REQ_MAX];
   char cmd[API_REQ_MAX + 32];
+  char nf[1200];               /* 404 body buffer, function scope:
+                                  rbody may point at it after a goto */
   int code;
   const char *reason, *ctype;
   const char *rbody;
   size_t rlen, off;
+
+  /* only GET, HEAD and POST are defined; anything else is a clean
+   * 405 (HEAD is answered like GET — curl -I relies on it) */
+  if (strcmp (method, "GET") != 0 && strcmp (method, "HEAD") != 0
+      && strcmp (method, "POST") != 0)
+    {
+      rbody = "{\"error\": \"method not allowed\"}";
+      rlen = strlen (rbody);
+      code = 405; reason = "Method Not Allowed";
+      ctype = "application/json";
+      goto respond;
+    }
 
   if (strcmp (path, "/health") == 0)
     {
@@ -211,7 +225,6 @@ api_handle (const char *method, const char *path,
            && strcmp (path, "/metrics") != 0)
     {
       /* the path is data, never JSON syntax: escape it */
-      char nf[1200];
       size_t fn = 0;
       const char *head = "{\"error\": \"not found\", \"path\": \"";
       const char *tail = "\"}";

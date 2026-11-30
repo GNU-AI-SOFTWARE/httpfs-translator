@@ -148,6 +148,27 @@ main (int argc, char *argv[])
         {
           used += (size_t) n;
           req[used] = '\0';
+          /* A request line longer than 4 KiB is rejected at once
+           * (414): api_parse_request cannot succeed on it, and waiting
+           * for more bytes would deadlock against a client that waits
+           * for our answer (Connection: close). */
+          {
+            const char *nl = memchr (req, '\n', used);
+            size_t linelen = nl != NULL ? (size_t) (nl - req) : used;
+
+            if (linelen > 4096)
+              {
+                {
+                  static const char r414[] =
+                    "HTTP/1.1 414 URI Too Long\r\n"
+                    "Content-Type: application/json\r\n"
+                    "Content-Length: 2\r\nConnection: close\r\n\r\n{}";
+                  send_all (cfd, r414, sizeof r414 - 1);
+                }
+                done = 1;
+                break;
+              }
+          }
           /* answer as soon as the request is complete (headers +
            * Content-Length body) — do not wait for EOF, the client
            * waits for our response before closing (Connection: close) */
@@ -166,9 +187,12 @@ main (int argc, char *argv[])
             }
         }
       if (!done && used > 0)
-        send_all (cfd, "HTTP/1.1 400 Bad Request\r\n"
-                        "Content-Length: 2\r\nConnection: close\r\n\r\n{}",
-                  58);
+        {
+          static const char r400[] =
+            "HTTP/1.1 400 Bad Request\r\n"
+            "Content-Length: 2\r\nConnection: close\r\n\r\n{}";
+          send_all (cfd, r400, sizeof r400 - 1);
+        }
       close (cfd);
     }
 }

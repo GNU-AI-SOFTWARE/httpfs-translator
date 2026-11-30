@@ -2,6 +2,14 @@
 set -u
 cd "$(dirname "$0")/.."
 BIN=src/gnuai-api-translator
+[ -x "$BIN" ] || { echo "api-node: SKIP: $BIN not built"; exit 77; }
+# the Hurd trivfs build only runs as a mounted translator; its stdio
+# mode answers "Must be started as a translator" -> SKIP (77), the
+# mounted /api node is covered by the VM e2e instead
+if printf 'GET /health HTTP/1.1\r\n\r\n' | "$BIN" 2>&1 | grep -q 'Must be started as a translator'; then
+    echo "api-node: SKIP: translator build has no stdio mode"
+    exit 77
+fi
 D=$(mktemp -d /tmp/api-node-XXXXXX)
 trap 'rm -rf "$D"' EXIT
 printf '{"state": "done", "run_id": 42}\n' > "$D/orch"
