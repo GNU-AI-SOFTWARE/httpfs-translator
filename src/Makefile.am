@@ -5,8 +5,13 @@
 # Mach headers, so they are built only on GNU/Hurd (ON_HURD, set by
 # configure.ac).  On any other host the tree builds only its test
 # suite (the parsers and the URL layer are pure C23/POSIX + libcurl).
+# Phase E4: the HTTP/JSON API is pure POSIX sockets — built on every
+# host (it must also run inside the Hurd VM as a plain process).
+bin_PROGRAMS = gnuai-api
+gnuai_api_SOURCES = gnuai-api.c
+
 if ON_HURD
-bin_PROGRAMS = httpfs htmlfs jsonfs csvfs tsvfs
+bin_PROGRAMS += httpfs htmlfs jsonfs csvfs tsvfs
 
 # --- Phase 1-2: the transport translator -----------------------------
 
