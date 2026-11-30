@@ -1,36 +1,22 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* SPDX-FileCopyrightText: 2026 Claire Ivanenka <claire@gnu-ai.org> */
 
-/* gnuai-api.c — phase E4: a minimal HTTP/JSON API in front of the
- * GNU AI translator nodes (pure POSIX sockets, builds and runs on
- * GNU/Hurd and on any Linux host, no Hurd libraries).
+/* gnuai-api.c — phase E4: TCP front-end of the GNU AI HTTP/JSON API.
+ * Pure POSIX sockets; runs on GNU/Hurd and any Linux host as an
+ * ordinary process.  All routing lives in api-core.c, shared with the
+ * Hurd translator front-end (gnuai-api-translator, node /api).
  *
  *   gnuai-api --port 8080 --orchestrate /orchestrate --db /db
  *
- * Routes (contracts identical to the file protocol — the JSON body of
- * the request IS the command line written to the node):
- *
- *   POST /run          -> /orchestrate   (body = the run descriptor)
- *   POST /watch        -> /orchestrate   (body optional)
- *   POST /conversation -> /orchestrate
- *   POST /shard        -> /orchestrate   (phase E3)
- *   POST /replay       -> /orchestrate
- *   GET  /status       -> /orchestrate   {"command": "status"}
- *   GET  /history      -> /orchestrate
- *   POST /feedback     -> /db           (body = the feedback record)
- *   GET  /health       -> {"status": "ok"} (no node involved)
- *
  * One request at a time (sequential accept loop), Connection: close.
- * The node is written with one append per command and read back
- * non-blocking; the node's answer is returned verbatim as
- * application/json.
+ * The request body IS the command line written to the node; the node's
+ * answer is returned verbatim (full HTTP response built by api-core).
  */
 
-#define _GNU_SOURCE
+#include "api-core.h"
+
 #include <errno.h>
-#include <fcntl.h>
 #include <netinet/in.h>
-#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -40,10 +26,8 @@
 #include <unistd.h>
 
 #define DEFAULT_PORT "8080"   /* string: printed with %s in usage */
-#define REQ_MAX (1u << 20)          /* 1 MiB request cap, like the nodes */
-#define NODE_READ_TIMEOUT_MS 3000
 
-static const char *opt_port = "8080";
+static const char *opt_port = DEFAULT_PORT;
 static const char *opt_orch = "/orchestrate";
 static const char *opt_db = "/db";
 
@@ -58,73 +42,6 @@ usage (FILE *out, const char *prog)
            "  -h, --help         display this help and exit\n"
            "  -V, --version      output version information and exit\n",
            prog, DEFAULT_PORT, "/orchestrate", "/db");
-}
-
-/* Write one command line to a translator node and read its answer.
- * Returns the answer length, or -1 with errno. */
-static ssize_t
-node_roundtrip (const char *node, const char *cmd, size_t cmd_len,
-                char *out, size_t out_cap)
-{
-  int fd = open (node, O_WRONLY | O_APPEND);
-  if (fd < 0)
-    return -1;
-  ssize_t w = write (fd, cmd, cmd_len);
-  if (w >= 0 && (size_t) w < cmd_len)
-    errno = EIO;
-  if (w != (ssize_t) cmd_len)
-    {
-      int e = errno;
-      close (fd);
-      errno = e;
-      return -1;
-    }
-  /* the command line must end with exactly one newline */
-  if (cmd_len == 0 || cmd[cmd_len - 1] != '\n')
-    {
-      ssize_t w2 = write (fd, "\n", 1);
-      if (w2 != 1)
-        {
-          int e = errno;
-          close (fd);
-          errno = e;
-          return -1;
-        }
-    }
-  close (fd);
-
-  fd = open (node, O_RDONLY | O_NONBLOCK);
-  if (fd < 0)
-    return -1;
-  size_t total = 0;
-  for (int waited = 0; waited < NODE_READ_TIMEOUT_MS;)
-    {
-      struct pollfd pfd = { fd, POLLIN, 0 };
-      int pr = poll (&pfd, 1, 100);
-      if (pr < 0)
-        {
-          if (errno == EINTR)
-            continue;
-          break;
-        }
-      waited += 100;
-      if (pr == 0)
-        continue;
-      ssize_t n = read (fd, out + total, out_cap - 1 - total);
-      if (n > 0)
-        {
-          total += (size_t) n;
-          if (total >= out_cap - 1)
-            break;
-        }
-      else if (n == 0)
-        break;
-      else if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)
-        break;
-    }
-  close (fd);
-  out[total] = '\0';
-  return (ssize_t) total;
 }
 
 static void
@@ -142,107 +59,6 @@ send_all (int fd, const char *buf, size_t len)
       buf += n;
       len -= (size_t) n;
     }
-}
-
-static void
-send_response_ct (int fd, int code, const char *reason, const char *ctype,
-                  const char *body, size_t body_len)
-{
-  char head[512];
-  int hl = snprintf (head, sizeof head,
-                     "HTTP/1.1 %d %s\r\n"
-                     "Content-Type: %s\r\n"
-                     "Content-Length: %zu\r\n"
-                     "Connection: close\r\n\r\n",
-                     code, reason, ctype, body_len);
-  if (hl > 0)
-    send_all (fd, head, (size_t) hl);
-  if (body_len > 0)
-    send_all (fd, body, body_len);
-}
-
-static void
-send_response (int fd, int code, const char *reason,
-               const char *body, size_t body_len)
-{
-  send_response_ct (fd, code, reason, "application/json", body, body_len);
-}
-
-/* Route one request.  Returns 0 when answered. */
-static void
-handle (int fd, const char *method, const char *path,
-        const char *body, size_t body_len)
-{
-  static char answer[REQ_MAX];
-  char cmd[REQ_MAX + 32];
-
-  if (strcmp (path, "/health") == 0)
-    {
-      const char *ok = "{\"status\": \"ok\"}";
-      send_response (fd, 200, "OK", ok, strlen (ok));
-      return;
-    }
-
-  const char *node = opt_orch;
-  if (strcmp (path, "/feedback") == 0)
-    node = opt_db;
-  else if (strcmp (path, "/run") != 0 && strcmp (path, "/watch") != 0
-           && strcmp (path, "/conversation") != 0
-           && strcmp (path, "/shard") != 0
-           && strcmp (path, "/replay") != 0
-           && strcmp (path, "/status") != 0
-           && strcmp (path, "/history") != 0
-           && strcmp (path, "/autolearn") != 0
-           && strcmp (path, "/metrics") != 0)
-    {
-      const char *nf = "{\"error\": \"not found\", \"path\": \"...\"}";
-      char buf[256];
-      int n = snprintf (buf, sizeof buf,
-                        "{\"error\": \"not found\", \"path\": \"%s\"}", path);
-      if (n > 0)
-        send_response (fd, 404, "Not Found", buf, (size_t) n);
-      else
-        send_response (fd, 404, "Not Found", nf, strlen (nf));
-      return;
-    }
-
-  /* The body is the command; GET routes get a default command object. */
-  size_t clen;
-  if (body_len > 0)
-    {
-      if (body_len > REQ_MAX - 2)
-        {
-          send_response (fd, 413, "Payload Too Large", "{}", 2);
-          return;
-        }
-      memcpy (cmd, body, body_len);
-      clen = body_len;
-      while (clen > 0 && (cmd[clen - 1] == '\n' || cmd[clen - 1] == '\r'
-                          || cmd[clen - 1] == ' '))
-        clen--;
-    }
-  else
-    {
-      const char *name = path + 1;      /* "/watch" -> "watch" */
-      int n = snprintf (cmd, sizeof cmd, "{\"command\": \"%s\"}", name);
-      clen = (size_t) n;
-    }
-
-  ssize_t alen = node_roundtrip (node, cmd, clen, answer, sizeof answer);
-  if (alen < 0)
-    {
-      char buf[256];
-      int n = snprintf (buf, sizeof buf,
-                        "{\"error\": \"node unreachable\", \"node\": \"%s\"}",
-                        node);
-      send_response (fd, 502, "Bad Gateway", buf, (size_t) n);
-      return;
-    }
-  if (strcmp (path, "/metrics") == 0)
-    send_response_ct (fd, 200, "OK", "text/plain; version=0.0.4",
-                      answer, (size_t) alen);
-  else
-    send_response (fd, 200, "OK", answer, (size_t) alen);
 }
 
 int
@@ -276,6 +92,14 @@ main (int argc, char *argv[])
 
   signal (SIGPIPE, SIG_IGN);
 
+  char *end;
+  long port = strtol (opt_port, &end, 10);
+  if (end == opt_port || *end != '\0' || port < 1 || port > 65535)
+    {
+      fprintf (stderr, "gnuai-api: invalid port: %s\n", opt_port);
+      return 2;
+    }
+
   int lfd = socket (AF_INET, SOCK_STREAM, 0);
   if (lfd < 0)
     {
@@ -289,7 +113,7 @@ main (int argc, char *argv[])
   memset (&addr, 0, sizeof addr);
   addr.sin_family = AF_INET;
   addr.sin_addr.s_addr = htonl (INADDR_LOOPBACK);
-  addr.sin_port = htons ((unsigned short) atoi (opt_port));
+  addr.sin_port = htons ((unsigned short) port);
   if (bind (lfd, (struct sockaddr *) &addr, sizeof addr) < 0)
     {
       perror ("bind");
@@ -300,8 +124,11 @@ main (int argc, char *argv[])
       perror ("listen");
       return 1;
     }
-  fprintf (stderr, "gnuai-api: listening on 127.0.0.1:%s "
-           "(orchestrate=%s db=%s)\n", opt_port, opt_orch, opt_db);
+  fprintf (stderr, "gnuai-api: listening on 127.0.0.1:%ld "
+           "(orchestrate=%s db=%s)\n", port, opt_orch, opt_db);
+
+  static char req[API_REQ_MAX];
+  static char resp[API_REQ_MAX + 512];
 
   for (;;)
     {
@@ -313,43 +140,35 @@ main (int argc, char *argv[])
           perror ("accept");
           return 1;
         }
-      static char req[REQ_MAX];
       size_t used = 0;
-      /* read until end of headers, then Content-Length bytes */
-      size_t header_end = 0, content_length = 0;
-      for (;;)
+      ssize_t n;
+      int done = 0;
+      while (!done && used < sizeof req - 1
+             && (n = read (cfd, req + used, sizeof req - 1 - used)) > 0)
         {
-          ssize_t n = read (cfd, req + used, sizeof req - 1 - used);
-          if (n <= 0)
-            break;
           used += (size_t) n;
           req[used] = '\0';
-          if (!header_end)
+          /* answer as soon as the request is complete (headers +
+           * Content-Length body) — do not wait for EOF, the client
+           * waits for our response before closing (Connection: close) */
+          char method[16], path[512];
+          const char *body;
+          size_t body_len;
+          if (api_parse_request (req, used, method, sizeof method,
+                                 path, sizeof path, &body, &body_len) == 0)
             {
-              char *he = strstr (req, "\r\n\r\n");
-              if (he)
-                {
-                  header_end = (size_t) (he - req) + 4;
-                  char *cl = strcasestr (req, "Content-Length:");
-                  if (cl)
-                    content_length = (size_t) strtoul (cl + 15, NULL, 10);
-                }
+              size_t rlen = api_handle (method, path, body, body_len,
+                                        opt_orch, opt_db,
+                                        resp, sizeof resp);
+              if (rlen > 0)
+                send_all (cfd, resp, rlen);
+              done = 1;
             }
-          if (header_end && used >= header_end + content_length)
-            break;
-          if (used >= sizeof req - 1)
-            break;
         }
-      if (used == 0)
-        {
-          close (cfd);
-          continue;
-        }
-      char method[16] = "", path[512] = "";
-      if (sscanf (req, "%15s %511s", method, path) == 2)
-        handle (cfd, method, path, req + header_end, used - header_end);
-      else
-        send_response (cfd, 400, "Bad Request", "{}", 2);
+      if (!done && used > 0)
+        send_all (cfd, "HTTP/1.1 400 Bad Request\r\n"
+                        "Content-Length: 2\r\nConnection: close\r\n\r\n{}",
+                  58);
       close (cfd);
     }
 }

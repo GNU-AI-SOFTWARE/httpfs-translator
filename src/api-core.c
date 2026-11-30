@@ -1,0 +1,285 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* SPDX-FileCopyrightText: 2026 Claire Ivanenka <claire@gnu-ai.org> */
+
+/* api-core.c — shared core of gnuai-api (phase E4): HTTP request
+ * parsing and routing onto the /orchestrate and /db nodes.  Pure
+ * POSIX, no sockets: the TCP front-end and the Hurd translator
+ * front-end both call api_handle(). */
+
+#include "api-core.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <unistd.h>
+
+#define NODE_READ_TIMEOUT_MS 3000
+
+int
+api_parse_request (const char *req, size_t len,
+                   char *method, size_t method_cap,
+                   char *path, size_t path_cap,
+                   const char **body, size_t *body_len)
+{
+  size_t header_end = 0, content_length = 0;
+  const char *he = NULL;
+
+  if (req == NULL || len == 0)
+    return -1;
+
+  /* request line */
+  {
+    size_t i = 0;
+    while (i < len && req[i] != ' ' && req[i] != '\r' && req[i] != '\n')
+      i++;
+    if (i == 0 || i >= method_cap || i >= len)
+      return -1;
+    memcpy (method, req, i);
+    method[i] = '\0';
+    while (i < len && req[i] == ' ')
+      i++;
+    size_t ps = i;
+    while (i < len && req[i] != ' ' && req[i] != '\r' && req[i] != '\n')
+      i++;
+    if (i == ps || i - ps >= path_cap)
+      return -1;
+    memcpy (path, req + ps, i - ps);
+    path[i - ps] = '\0';
+  }
+
+  /* headers: find the end, then Content-Length (capped) */
+  {
+    const char *p = req;
+    const char *end = req + len;
+    while (p + 4 <= end)
+      {
+        if (p[0] == '\r' && p[1] == '\n' && p[2] == '\r' && p[3] == '\n')
+          {
+            he = p;
+            break;
+          }
+        p++;
+      }
+    if (he == NULL)
+      return -1;                    /* incomplete request */
+    header_end = (size_t) (he - req) + 4;
+    const char *cl = NULL;
+    for (const char *q = req; q + 15 < he; q++)
+      if ((q == req || q[-1] == '\n')
+          && strncasecmp (q, "Content-Length:", 15) == 0)
+        {
+          cl = q + 15;
+          break;
+        }
+    if (cl != NULL)
+      {
+        char numbuf[24];
+        size_t n = 0;
+
+        while (cl < he && (*cl == ' ' || *cl == '\t'))
+          cl++;
+        while (cl < he && *cl >= '0' && *cl <= '9' && n < sizeof numbuf - 1)
+          numbuf[n++] = *cl++;
+        numbuf[n] = '\0';
+        if (n > 0)
+          content_length = strtoul (numbuf, NULL, 10);
+      }
+    if (content_length > API_REQ_MAX)
+      content_length = API_REQ_MAX;
+  }
+
+  if (len < header_end + content_length)
+    return -1;                      /* truncated body */
+  *body = req + header_end;
+  *body_len = content_length;
+  return 0;
+}
+
+/* Write one command line to a translator node and read its answer. */
+static ssize_t
+node_roundtrip (const char *node, const char *cmd, size_t cmd_len,
+                char *out, size_t out_cap)
+{
+  int fd = open (node, O_WRONLY | O_APPEND);
+  if (fd < 0)
+    return -1;
+  ssize_t w = write (fd, cmd, cmd_len);
+  if (w != (ssize_t) cmd_len)
+    {
+      int e = errno;
+      close (fd);
+      errno = e;
+      return -1;
+    }
+  if (cmd_len == 0 || cmd[cmd_len - 1] != '\n')
+    {
+      ssize_t w2 = write (fd, "\n", 1);
+      if (w2 != 1)
+        {
+          int e = errno;
+          close (fd);
+          errno = e;
+          return -1;
+        }
+    }
+  close (fd);
+
+  fd = open (node, O_RDONLY | O_NONBLOCK);
+  if (fd < 0)
+    return -1;
+  size_t total = 0;
+  for (int waited = 0; waited < NODE_READ_TIMEOUT_MS;)
+    {
+      struct pollfd pfd = { fd, POLLIN, 0 };
+      int pr = poll (&pfd, 1, 100);
+      if (pr < 0)
+        {
+          if (errno == EINTR)
+            continue;
+          break;
+        }
+      waited += 100;
+      if (pr == 0)
+        continue;
+      ssize_t n = read (fd, out + total, out_cap - 1 - total);
+      if (n > 0)
+        {
+          total += (size_t) n;
+          if (total >= out_cap - 1)
+            break;
+        }
+      else if (n == 0)
+        break;
+      else if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)
+        break;
+    }
+  close (fd);
+  out[total] = '\0';
+  return (ssize_t) total;
+}
+
+/* Append a formatted response body part; returns new length or 0 on
+ * overflow (never truncate). */
+static size_t
+appendf (char *out, size_t cap, size_t off, const char *fmt, ...)
+{
+  va_list ap;
+  va_start (ap, fmt);
+  int w = vsnprintf (out + off, cap - off, fmt, ap);
+  va_end (ap);
+  if (w < 0 || (size_t) w >= cap - off)
+    return 0;
+  return off + (size_t) w;
+}
+
+size_t
+api_handle (const char *method, const char *path,
+            const char *body, size_t body_len,
+            const char *orch_node, const char *db_node,
+            char *out, size_t out_cap)
+{
+  static char answer[API_REQ_MAX];
+  char cmd[API_REQ_MAX + 32];
+  int code;
+  const char *reason, *ctype;
+  const char *rbody;
+  size_t rlen, off;
+
+  if (strcmp (path, "/health") == 0)
+    {
+      rbody = "{\"status\": \"ok\"}";
+      rlen = strlen (rbody);
+      code = 200; reason = "OK"; ctype = "application/json";
+      goto respond;
+    }
+
+  const char *node = orch_node;
+  if (strcmp (path, "/feedback") == 0)
+    node = db_node;
+  else if (strcmp (path, "/run") != 0 && strcmp (path, "/watch") != 0
+           && strcmp (path, "/conversation") != 0
+           && strcmp (path, "/shard") != 0
+           && strcmp (path, "/replay") != 0
+           && strcmp (path, "/status") != 0
+           && strcmp (path, "/history") != 0
+           && strcmp (path, "/autolearn") != 0
+           && strcmp (path, "/metrics") != 0)
+    {
+      char nf[600];
+      int n = snprintf (nf, sizeof nf,
+                        "{\"error\": \"not found\", \"path\": \"%s\"}", path);
+      if (n < 0 || (size_t) n >= sizeof nf)
+        n = 0;
+      rbody = nf;
+      rlen = (size_t) n;
+      code = 404; reason = "Not Found"; ctype = "application/json";
+      goto respond;
+    }
+
+  /* The body is the command; GET routes get a default command object. */
+  size_t clen;
+  if (body_len > 0)
+    {
+      if (body_len > API_REQ_MAX - 2)
+        {
+          rbody = "{}";
+          rlen = 2;
+          code = 413; reason = "Payload Too Large";
+          ctype = "application/json";
+          goto respond;
+        }
+      memcpy (cmd, body, body_len);
+      clen = body_len;
+      while (clen > 0 && (cmd[clen - 1] == '\n' || cmd[clen - 1] == '\r'
+                          || cmd[clen - 1] == ' '))
+        clen--;
+    }
+  else
+    {
+      const char *name = path + 1;      /* "/watch" -> "watch" */
+      int n = snprintf (cmd, sizeof cmd, "{\"command\": \"%s\"}", name);
+      clen = (size_t) n;
+    }
+  (void) method;
+
+  ssize_t alen = node_roundtrip (node, cmd, clen, answer, sizeof answer);
+  if (alen < 0)
+    {
+      char buf[600];
+      int n = snprintf (buf, sizeof buf,
+                        "{\"error\": \"node unreachable\", \"node\": \"%s\"}",
+                        node);
+      if (n < 0 || (size_t) n >= sizeof buf)
+        n = 0;
+      rbody = buf;
+      rlen = (size_t) n;
+      code = 502; reason = "Bad Gateway"; ctype = "application/json";
+      goto respond;
+    }
+  rbody = answer;
+  rlen = (size_t) alen;
+  code = 200; reason = "OK";
+  ctype = (strcmp (path, "/metrics") == 0) ? "text/plain; version=0.0.4"
+                                          : "application/json";
+
+respond:
+  off = appendf (out, out_cap, 0,
+                 "HTTP/1.1 %d %s\r\nContent-Type: %s\r\n"
+                 "Content-Length: %zu\r\nConnection: close\r\n\r\n",
+                 code, reason, ctype, rlen);
+  if (off == 0)
+    return 0;
+  if (rlen > 0)
+    {
+      if (off + rlen > out_cap)
+        return 0;
+      memcpy (out + off, rbody, rlen);
+      off += rlen;
+    }
+  return off;
+}

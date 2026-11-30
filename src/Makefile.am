@@ -5,10 +5,26 @@
 # Mach headers, so they are built only on GNU/Hurd (ON_HURD, set by
 # configure.ac).  On any other host the tree builds only its test
 # suite (the parsers and the URL layer are pure C23/POSIX + libcurl).
-# Phase E4: the HTTP/JSON API is pure POSIX sockets — built on every
-# host (it must also run inside the Hurd VM as a plain process).
-bin_PROGRAMS = gnuai-api
-gnuai_api_SOURCES = gnuai-api.c
+# Phase E4: the HTTP/JSON API.  gnuai-api is the TCP front-end (pure
+# POSIX sockets, built on every host — it also runs inside the Hurd VM
+# as a plain process).  gnuai-api-translator is the same API exposed as
+# a Hurd translator node (/api): on Hurd it is the trivfs server, on
+# any other host a verification binary (request on stdin, response on
+# stdout).  Both share api-core.c.
+bin_PROGRAMS = gnuai-api gnuai-api-translator
+gnuai_api_SOURCES = gnuai-api.c api-core.c api-core.h
+
+if ON_HURD
+gnuai_api_translator_SOURCES = api-main-hurd.c api-trivfs-hooks.c \
+                               api-core.c api-core.h
+gnuai_api_translator_CPPFLAGS = $(AM_CPPFLAGS) -DON_HURD -D_GNU_SOURCE -D_POSIX_C_SOURCE=200809L
+gnuai_api_translator_LDADD = -ltrivfs -lfshelp -lports -lihash -liohelp \
+                             -lmachuser -lpthread -lshouldbeinlibc
+else
+gnuai_api_translator_SOURCES = api-main.c api-trivfs-hooks.c api-core.c \
+                               api-core.h
+gnuai_api_translator_LDADD = -lm
+endif
 
 if ON_HURD
 bin_PROGRAMS += httpfs htmlfs jsonfs csvfs tsvfs
