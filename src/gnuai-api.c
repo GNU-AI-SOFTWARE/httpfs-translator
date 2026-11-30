@@ -145,20 +145,27 @@ send_all (int fd, const char *buf, size_t len)
 }
 
 static void
-send_response (int fd, int code, const char *reason,
-               const char *body, size_t body_len)
+send_response_ct (int fd, int code, const char *reason, const char *ctype,
+                  const char *body, size_t body_len)
 {
   char head[512];
   int hl = snprintf (head, sizeof head,
                      "HTTP/1.1 %d %s\r\n"
-                     "Content-Type: application/json\r\n"
+                     "Content-Type: %s\r\n"
                      "Content-Length: %zu\r\n"
                      "Connection: close\r\n\r\n",
-                     code, reason, body_len);
+                     code, reason, ctype, body_len);
   if (hl > 0)
     send_all (fd, head, (size_t) hl);
   if (body_len > 0)
     send_all (fd, body, body_len);
+}
+
+static void
+send_response (int fd, int code, const char *reason,
+               const char *body, size_t body_len)
+{
+  send_response_ct (fd, code, reason, "application/json", body, body_len);
 }
 
 /* Route one request.  Returns 0 when answered. */
@@ -185,7 +192,8 @@ handle (int fd, const char *method, const char *path,
            && strcmp (path, "/replay") != 0
            && strcmp (path, "/status") != 0
            && strcmp (path, "/history") != 0
-           && strcmp (path, "/autolearn") != 0)
+           && strcmp (path, "/autolearn") != 0
+           && strcmp (path, "/metrics") != 0)
     {
       const char *nf = "{\"error\": \"not found\", \"path\": \"...\"}";
       char buf[256];
@@ -230,7 +238,11 @@ handle (int fd, const char *method, const char *path,
       send_response (fd, 502, "Bad Gateway", buf, (size_t) n);
       return;
     }
-  send_response (fd, 200, "OK", answer, (size_t) alen);
+  if (strcmp (path, "/metrics") == 0)
+    send_response_ct (fd, 200, "OK", "text/plain; version=0.0.4",
+                      answer, (size_t) alen);
+  else
+    send_response (fd, 200, "OK", answer, (size_t) alen);
 }
 
 int

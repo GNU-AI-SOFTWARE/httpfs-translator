@@ -50,6 +50,13 @@ check "status sent default command" "$TMPD/orch" '{"command": "status"}'
 curl -sf -X POST "http://127.0.0.1:$PORT/feedback" -d '{"good": true}' > "$TMPD/fb.out"
 check "feedback reached /db" "$TMPD/db" '{"good": true}'
 
+# GET /metrics is forwarded with a Prometheus content type
+printf '# TYPE gnuai_runs_total counter\ngnuai_runs_total 3\n' > "$TMPD/orch"
+curl -sf "http://127.0.0.1:$PORT/metrics" > "$TMPD/metrics.out"
+check "metrics body" "$TMPD/metrics.out" 'gnuai_runs_total 3'
+ctype=$(curl -sI "http://127.0.0.1:$PORT/metrics" | grep -i '^Content-Type:')
+case "$ctype" in *text/plain*) ;; *) echo "FAIL: metrics content-type: $ctype"; FAIL=1;; esac
+
 # unknown route is a clean 404 JSON
 code=$(curl -s -o "$TMPD/nf.out" -w '%{http_code}' "http://127.0.0.1:$PORT/nope")
 [ "$code" = "404" ] || { echo "FAIL: 404 expected, got $code"; FAIL=1; }
