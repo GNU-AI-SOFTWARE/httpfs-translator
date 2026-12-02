@@ -213,8 +213,8 @@ api_handle (const char *method, const char *path,
     }
 
   const char *node = orch_node;
-  if (strcmp (path, "/feedback") == 0)
-    node = db_node;
+  if (strcmp (path, "/feedback") == 0 || strcmp (path, "/train") == 0)
+    node = db_node;             /* /feedback, /train: rows go to /db */
   else if (strcmp (path, "/run") != 0 && strcmp (path, "/watch") != 0
            && strcmp (path, "/conversation") != 0
            && strcmp (path, "/shard") != 0
@@ -222,7 +222,9 @@ api_handle (const char *method, const char *path,
            && strcmp (path, "/status") != 0
            && strcmp (path, "/history") != 0
            && strcmp (path, "/autolearn") != 0
-           && strcmp (path, "/metrics") != 0)
+           && strcmp (path, "/metrics") != 0
+           && strcmp (path, "/agent") != 0      /* phase 4.5 world agent */
+           && strcmp (path, "/upgrade") != 0)   /* phase 5.3: canary */
     {
       /* the path is data, never JSON syntax: escape it */
       size_t fn = 0;

@@ -62,6 +62,29 @@ code=$(curl -s -o "$TMPD/nf.out" -w '%{http_code}' "http://127.0.0.1:$PORT/nope"
 [ "$code" = "404" ] || { echo "FAIL: 404 expected, got $code"; FAIL=1; }
 check "404 body" "$TMPD/nf.out" '"not found"'
 
+# --- phase 5.3: /conversation, /agent, /upgrade go to /orchestrate -----
+printf '{"command": "conversation", "rounds": 1, "run_id": 9}\n' > "$TMPD/orch"
+curl -sf -X POST "http://127.0.0.1:$PORT/conversation" \
+     -d '{"command": "conversation", "rounds": 1, "run": {"instances": 1, "topologies": ["2,4,1"], "input": [0.5, 0.3], "aggregate": "mean"}}' \
+     > "$TMPD/conv.out"
+check "conversation returns node answer" "$TMPD/conv.out" '"run_id": 9'
+check "conversation command reached /orchestrate" "$TMPD/orch" '"command": "conversation"'
+
+curl -sf -X POST "http://127.0.0.1:$PORT/agent" \
+     -d '{"command": "agent", "goal": "ping"}' > "$TMPD/agent.out"
+check "agent reached /orchestrate" "$TMPD/orch" '"command": "agent"'
+
+curl -sf -X POST "http://127.0.0.1:$PORT/upgrade" \
+     -d '{"command": "canary", "model": "/tmp/m.nn", "run": {"instances": 1, "topologies": ["2,4,1"], "input": [0.5, 0.3], "aggregate": "mean"}}' \
+     > "$TMPD/upg.out"
+check "upgrade (canary) reached /orchestrate" "$TMPD/orch" '"command": "canary"'
+
+# --- phase 5.3: /train goes to the /db node ----------------------------
+curl -sf -X POST "http://127.0.0.1:$PORT/train" \
+     -d '{"table": "training_data", "row": {"source_url": "test://t", "content": "x", "checksum": "abc"}}' \
+     > "$TMPD/train.out"
+check "train reached /db" "$TMPD/db" '"source_url": "test://t"'
+
 if [ "$FAIL" = 0 ]; then
     echo "test_api: OK"
     exit 0

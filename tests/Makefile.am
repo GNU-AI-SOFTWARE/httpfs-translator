@@ -47,5 +47,5 @@ test_ranged_reads_LDADD = libtestharness.a $(MHD_LIBS) $(CURL_LIBS)
 
 endif
 
-TESTS = test_cli.sh test_api.sh test_api_node.sh test_security_api.sh $(check_PROGRAMS)
-EXTRA_DIST = test_cli.sh test_api.sh test_api_node.sh test_security_api.sh
+TESTS = test_cli.sh test_api.sh test_api_node.sh test_api_e2e.sh test_security_api.sh $(check_PROGRAMS)
+EXTRA_DIST = test_cli.sh test_api.sh test_api_node.sh test_api_e2e.sh test_security_api.sh
