@@ -14,6 +14,18 @@ silently: every evolution goes through a `version` bump.
 
 ## [Unreleased]
 
+### Fixed
+- build Hurd : `processor_name_array_t` déclaré avant tout header mach
+  dans api-trivfs-hooks.c
+- `api-core.c` node_roundtrip : support des paires .in/.out (émulation
+  host des nœuds), offset de lecture pris AVANT l'écriture, vrai sleep
+  anti busy-spin, NODE_READ_TIMEOUT_MS 3 s -> 30 s
+
+### Added
+- `tests/test_api_e2e.sh` tourne aussi sur le host (harnais partagé
+  orchestrator/tests/e2e-env.sh) — plus de SKIP hors VM
+
+
 ### Ajouté (post-0.1.2)
 
 - **Robustesse** : `parserfs` — plus d'écriture au-delà du mapping
