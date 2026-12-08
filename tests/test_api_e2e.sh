@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# SPDX-FileCopyrightText: 2026 Claire Ivanenka <claire@gnu-ai.org>
+# SPDX-FileCopyrightText: 2026 Claire Marie Coralie Énée <claire@gnu-ai.org>
 #
 # Phase 5.3 acceptance (E2E): gnuai-api on the Hurd VM, against the
 # real /orchestrate and /db nodes — POST /run /conversation /train

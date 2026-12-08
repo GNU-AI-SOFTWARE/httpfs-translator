@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * SPDX-FileCopyrightText: 2026 Claire Ivanenka <claire@gnu-ai.org> */
+ * SPDX-FileCopyrightText: 2026 Claire Marie Coralie Énée <claire@gnu-ai.org> */
 
 /* Validate single-range requests against the deterministic body:
    a bounded range, an open-ended range, and an out-of-bounds start. */

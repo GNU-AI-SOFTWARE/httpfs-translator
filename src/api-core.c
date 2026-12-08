@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* SPDX-FileCopyrightText: 2026 Claire Ivanenka <claire@gnu-ai.org> */
+/* SPDX-FileCopyrightText: 2026 Claire Marie Coralie Énée <claire@gnu-ai.org> */
 
 /* api-core.c — shared core of gnuai-api (phase E4): HTTP request
  * parsing and routing onto the /orchestrate and /db nodes.  Pure

@@ -1,6 +1,6 @@
 <!--
 SPDX-License-Identifier: GPL-3.0-or-later
-Copyright (C) 2026 Claire Ivanenka <claire@gnu-ai.org>
+Copyright (C) 2026 Claire Marie Coralie Énée <claire@gnu-ai.org>
 
 Kanban of the httpfs translator, derived from PLAN.md: one card
 per task. Moving a card means moving it between the sections
