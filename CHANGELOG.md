@@ -5,6 +5,9 @@ silently: every evolution goes through a `version` bump.
 
 ## [0.2.0] — 2026-12-08
 
+### Fixed
+- gnuai-api : version HTTP validée, Content-Length dupliqué refusé, Transfer-Encoding refusé, 413 au lieu d'un clamp silencieux ; le chemin GET est échappé dans l'objet commande (anti-injection JSON)
+
 ## [0.1.1] — 2026-11-22
 
 ## [0.1.0] — 2026-11-22
