@@ -27,6 +27,16 @@ SRV=$!
 trap 'kill $SRV 2>/dev/null' EXIT
 sleep 1
 kill -0 $SRV 2>/dev/null || { echo "test_api_e2e: FAIL: server died"; cat /tmp/api-e2e.log; exit 1; }
+# Wait until the server process is really up: under QEMU the listen()
+# can lag behind the process start and the first request would race it
+# (flake seen in the chaos report).  Poll the log line instead of
+# opening a probe connection (an empty connection can wedge the
+# sequential accept loop on Hurd).
+i=0; while [ $i -lt 20 ]; do
+    grep -q "listening on" /tmp/api-e2e.log 2>/dev/null && break
+    kill -0 $SRV 2>/dev/null || break
+    sleep 0.5; i=$((i+1))
+done
 
 python3 - "$PORT" <<'PYEOF' || exit 1
 import http.client, json, sys, time
@@ -35,7 +45,7 @@ port = int(sys.argv[1])
 fail = []
 
 def req(method, path, body=None):
-    c = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=240)
     c.request(method, path, body=body,
               headers={"Content-Type": "application/json"} if body else {})
     r = c.getresponse()
@@ -115,7 +125,7 @@ for line in body.splitlines():
         m = int(line.split()[1])
 check("metrics has runs_total", m is not None, body[:200])
 
-c = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+c = http.client.HTTPConnection("127.0.0.1", port, timeout=240)
 # /db is a translator node, not HTTP: query it through the API is not
 # possible; read the count via the orchestrator history instead — the
 # metrics counter itself is built from the /db count, so compare with

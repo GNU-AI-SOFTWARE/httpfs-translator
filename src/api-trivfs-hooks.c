@@ -20,13 +20,15 @@
 #include <string.h>
 
 #ifdef ON_HURD
+/* mach_host.h (pulled in by mach.h below) uses processor_name_array_t
+   before mach/port.h gets a chance to define it: declare it first. */
+#include <mach/port.h>
+typedef mach_port_t *processor_name_array_t;
 #include <hurd/trivfs.h>
 #include <hurd/fsys.h>
 #include <hurd/hurd_types.h>
 #include <pthread.h>
 #include <sys/mman.h>
-#include <mach/port.h>
-typedef mach_port_t *processor_name_array_t;
 #include <hurd.h>
 
 /* The nodes we forward to, set by --orchestrate/--db in main-hurd. */
