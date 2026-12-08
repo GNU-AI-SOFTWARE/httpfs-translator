@@ -231,8 +231,10 @@ trivfs_S_io_write (struct trivfs_protid *cred, mach_port_t reply,
     size_t body_len;
     size_t rlen = 0;
 
-    if (api_parse_request (req, datalen, method, sizeof method,
-                           path, sizeof path, &body, &body_len) == 0)
+    int prc = api_parse_request (req, datalen, method, sizeof method,
+                                 path, sizeof path, &body, &body_len);
+
+    if (prc == 0)
       rlen = api_handle (method, path, body, body_len,
                          api_orch_node, api_db_node, resp,
                          API_REQ_MAX + 512);
@@ -241,10 +243,16 @@ trivfs_S_io_write (struct trivfs_protid *cred, mach_port_t reply,
         static const char bad[] =
             "HTTP/1.1 400 Bad Request\r\nContent-Length: 2\r\n"
             "Connection: close\r\n\r\n{}";
-        if (API_REQ_MAX + 512 >= sizeof bad)
+        static const char r413[] =
+            "HTTP/1.1 413 Payload Too Large\r\nContent-Length: 2\r\n"
+            "Connection: close\r\n\r\n{}";
+        const char *msg = prc == -2 ? r413 : bad;
+        size_t ml = prc == -2 ? sizeof r413 - 1 : sizeof bad - 1;
+
+        if (API_REQ_MAX + 512 >= ml)
           {
-            memcpy (resp, bad, sizeof bad - 1);
-            rlen = sizeof bad - 1;
+            memcpy (resp, msg, ml);
+            rlen = ml;
           }
       }
     free (req);

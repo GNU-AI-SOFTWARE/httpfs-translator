@@ -175,14 +175,24 @@ main (int argc, char *argv[])
           char method[16], path[512];
           const char *body;
           size_t body_len;
-          if (api_parse_request (req, used, method, sizeof method,
-                                 path, sizeof path, &body, &body_len) == 0)
+          int prc = api_parse_request (req, used, method, sizeof method,
+                                       path, sizeof path, &body, &body_len);
+
+          if (prc == 0)
             {
               size_t rlen = api_handle (method, path, body, body_len,
                                         opt_orch, opt_db,
                                         resp, sizeof resp);
               if (rlen > 0)
                 send_all (cfd, resp, rlen);
+              done = 1;
+            }
+          else if (prc == -2)
+            {
+              static const char r413[] =
+                "HTTP/1.1 413 Payload Too Large\r\n"
+                "Content-Length: 2\r\nConnection: close\r\n\r\n{}";
+              send_all (cfd, r413, sizeof r413 - 1);
               done = 1;
             }
         }

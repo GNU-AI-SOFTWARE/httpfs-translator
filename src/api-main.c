@@ -92,9 +92,11 @@ main (int argc, char *argv[])
   size_t body_len;
   size_t rlen = 0;
 
-  if (used > 0
-      && api_parse_request (req, used, method, sizeof method,
-                            path, sizeof path, &body, &body_len) == 0)
+  int prc = used > 0
+      ? api_parse_request (req, used, method, sizeof method,
+                           path, sizeof path, &body, &body_len) : -1;
+
+  if (prc == 0)
     rlen = api_handle (method, path, body, body_len,
                        api_orch_node, api_db_node, resp, sizeof resp);
   if (rlen == 0)
@@ -102,8 +104,14 @@ main (int argc, char *argv[])
       static const char bad[] =
           "HTTP/1.1 400 Bad Request\r\nContent-Length: 2\r\n"
           "Connection: close\r\n\r\n{}";
-      memcpy (resp, bad, sizeof bad - 1);
-      rlen = sizeof bad - 1;
+      static const char r413[] =
+          "HTTP/1.1 413 Payload Too Large\r\nContent-Length: 2\r\n"
+          "Connection: close\r\n\r\n{}";
+      const char *msg = prc == -2 ? r413 : bad;
+      size_t ml = prc == -2 ? sizeof r413 - 1 : sizeof bad - 1;
+
+      memcpy (resp, msg, ml);
+      rlen = ml;
     }
   fwrite (resp, 1, rlen, stdout);
   return 0;

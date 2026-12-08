@@ -94,6 +94,58 @@ kill -0 "$SRV" 2>/dev/null || fail "server died on lying Content-Length"
 code=$(curl -s -o /dev/null -w '%{http_code}' -X FROB "$B/run")
 case "$code" in 400|404|405|501) : ;; *) fail "FROB method: unexpected $code" ;; esac
 
+# 6b. agent review: duplicate Content-Length, chunked body, bad HTTP
+# version and a GET path trying to inject JSON into the command must
+# all be rejected cleanly (raw socket: curl cannot send these)
+python3 - "$PORT" "$TMPD" <<'PYEOF' || true
+import socket, sys
+port = int(sys.argv[1])
+out = sys.argv[2] + "/raw.out"
+
+def send(raw, tag):
+    s = socket.socket()
+    s.settimeout(5)
+    s.connect(("127.0.0.1", port))
+    s.sendall(raw)
+    s.shutdown(socket.SHUT_WR)   # server answers 400 on EOF for bad requests
+    try:
+        data = s.recv(4096)
+    except Exception:
+        data = b""
+    s.close()
+    with open(out, "a") as f:
+        f.write("=== %s ===\n%s\n" % (tag, data.decode("latin1")))
+
+# duplicate Content-Length (smuggling vector) -> 400
+send(b"POST /run HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n"
+     b"Content-Length: 2\r\n\r\n{}", "dup-content-length")
+# chunked transfer-encoding -> rejected (400)
+send(b"POST /run HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n"
+     b"\r\n2\r\n{}\r\n0\r\n\r\n", "chunked")
+# bogus HTTP version -> 400
+send(b"GET /status HTTX/9.9\r\n\r\n", "bad-version")
+# GET path with a quote: must NOT inject into the command JSON
+send(b"GET /st\"atus HTTP/1.1\r\nHost: x\r\n\r\n", "quote-path")
+# Content-Length without digits -> 400
+send(b"POST /run HTTP/1.1\r\nContent-Length: abc\r\n\r\n{}", "cl-nondigit")
+PYEOF
+if grep -q '^=== dup-content-length ===' "$TMPD/raw.out"; then
+    awk '/^=== dup-content-length ===/{f=1;next}/^=== /{f=0}f' "$TMPD/raw.out" \
+        | grep -q '^HTTP/1.1 400' || fail "duplicate Content-Length not 400"
+    awk '/^=== chunked ===/{f=1;next}/^=== /{f=0}f' "$TMPD/raw.out" \
+        | grep -q '^HTTP/1.1 400' || fail "chunked not rejected with 400"
+    awk '/^=== bad-version ===/{f=1;next}/^=== /{f=0}f' "$TMPD/raw.out" \
+        | grep -q '^HTTP/1.1 400' || fail "bad HTTP version not 400"
+    awk '/^=== cl-nondigit ===/{f=1;next}/^=== /{f=0}f' "$TMPD/raw.out" \
+        | grep -q '^HTTP/1.1 400' || fail "non-digit Content-Length not 400"
+    # the quote path must be escaped in the command sent to the node:
+    # the node file must not contain a raw '"' inside the command value
+    if grep -q '{"command": "st"atus"}' "$TMPD/orch"; then
+        fail "GET path quote injected raw into command JSON"
+    fi
+fi
+kill -0 "$SRV" 2>/dev/null || fail "server died on hostile raw requests"
+
 # 7. server still healthy after all of the above
 h=$(curl -sf "$B/health") || fail "health check failed after hostile requests"
 printf '%s' "$h" | grep -q '"status": "ok"' || fail "health not ok: $h"

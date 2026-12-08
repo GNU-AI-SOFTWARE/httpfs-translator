@@ -20,6 +20,62 @@
 
 #define NODE_READ_TIMEOUT_MS 3000
 
+/* api_parse_request return codes: 0 = ok, -1 = malformed (answer 400),
+ * -2 = declared body too large (answer 413). */
+
+/* Copy s into dst as JSON string content (no surrounding quotes),
+ * escaping per RFC 8259.  Returns the length written, or
+ * (size_t) -1 when it does not fit in cap. */
+static size_t
+json_escape (char *dst, size_t cap, const char *s)
+{
+  static const char hex[] = "0123456789abcdef";
+  size_t n = 0;
+
+  for (; *s != '\0'; s++)
+    {
+      unsigned char c = (unsigned char) *s;
+      const char *rep = NULL;
+      char tmp[8];
+
+      switch (c)
+        {
+        case '"':  rep = "\\\""; break;
+        case '\\': rep = "\\\\"; break;
+        case '\b': rep = "\\b";  break;
+        case '\f': rep = "\\f";  break;
+        case '\n': rep = "\\n";  break;
+        case '\r': rep = "\\r";  break;
+        case '\t': rep = "\\t";  break;
+        default:
+          if (c < 0x20)
+            {
+              tmp[0] = '\\'; tmp[1] = 'u'; tmp[2] = '0'; tmp[3] = '0';
+              tmp[4] = hex[(c >> 4) & 0xF]; tmp[5] = hex[c & 0xF];
+              tmp[6] = '\0';
+              rep = tmp;
+            }
+          break;
+        }
+      if (rep == NULL)
+        {
+          if (n + 1 > cap)
+            return (size_t) -1;
+          dst[n++] = (char) c;
+        }
+      else
+        {
+          size_t rl = strlen (rep);
+
+          if (n + rl > cap)
+            return (size_t) -1;
+          memcpy (dst + n, rep, rl);
+          n += rl;
+        }
+    }
+  return n;
+}
+
 int
 api_parse_request (const char *req, size_t len,
                    char *method, size_t method_cap,
@@ -32,7 +88,8 @@ api_parse_request (const char *req, size_t len,
   if (req == NULL || len == 0)
     return -1;
 
-  /* request line */
+  /* request line: METHOD SP PATH SP HTTP/x.y CRLF — the version is
+   * validated, only 1.0 and 1.1 are defined here */
   {
     size_t i = 0;
     while (i < len && req[i] != ' ' && req[i] != '\r' && req[i] != '\n')
@@ -50,9 +107,19 @@ api_parse_request (const char *req, size_t len,
       return -1;
     memcpy (path, req + ps, i - ps);
     path[i - ps] = '\0';
+    /* skip the SP before the version, then require HTTP/1.0 or 1.1 */
+    while (i < len && req[i] == ' ')
+      i++;
+    size_t vs = i;
+    while (i < len && req[i] != '\r' && req[i] != '\n')
+      i++;
+    size_t vl = i - vs;
+    if (vl != 8 || memcmp (req + vs, "HTTP/1.", 7) != 0
+        || (req[vs + 7] != '0' && req[vs + 7] != '1'))
+      return -1;                    /* unknown HTTP version */
   }
 
-  /* headers: find the end, then Content-Length (capped) */
+  /* headers: find the end, then Content-Length (exactly one) */
   {
     const char *p = req;
     const char *end = req + len;
@@ -69,13 +136,21 @@ api_parse_request (const char *req, size_t len,
       return -1;                    /* incomplete request */
     header_end = (size_t) (he - req) + 4;
     const char *cl = NULL;
+    int n_cl = 0;
     for (const char *q = req; q + 15 < he; q++)
       if ((q == req || q[-1] == '\n')
           && strncasecmp (q, "Content-Length:", 15) == 0)
         {
+          /* a second Content-Length is a smuggling vector: reject */
+          if (++n_cl > 1)
+            return -1;
           cl = q + 15;
-          break;
         }
+    /* chunked bodies are not supported: reject instead of guessing */
+    for (const char *q = req; q + 17 < he; q++)
+      if ((q == req || q[-1] == '\n')
+          && strncasecmp (q, "Transfer-Encoding:", 18) == 0)
+        return -1;
     if (cl != NULL)
       {
         char numbuf[24];
@@ -86,11 +161,17 @@ api_parse_request (const char *req, size_t len,
         while (cl < he && *cl >= '0' && *cl <= '9' && n < sizeof numbuf - 1)
           numbuf[n++] = *cl++;
         numbuf[n] = '\0';
-        if (n > 0)
-          content_length = strtoul (numbuf, NULL, 10);
+        if (n == 0)
+          return -1;                /* Content-Length without digits */
+        if (cl < he && *cl != '\r' && *cl != '\n' && *cl != ' '
+            && *cl != '\t')
+          return -1;                /* trailing garbage in the value */
+        content_length = strtoul (numbuf, NULL, 10);
       }
+    /* declared larger than the cap: refuse, do not silently clamp
+     * (clamping would accept the request and ignore the extra bytes) */
     if (content_length > API_REQ_MAX)
-      content_length = API_REQ_MAX;
+      return -2;
   }
 
   if (len < header_end + content_length)
@@ -273,9 +354,28 @@ api_handle (const char *method, const char *path,
     }
   else
     {
-      const char *name = path + 1;      /* "/watch" -> "watch" */
-      int n = snprintf (cmd, sizeof cmd, "{\"command\": \"%s\"}", name);
-      clen = (size_t) n;
+      /* "/watch" -> "watch": the path is data, never JSON syntax —
+       * escape it before embedding it in the command object. */
+      const char *name = path + 1;
+      size_t n = sizeof "{\"command\": \"" - 1;
+
+      memcpy (cmd, "{\"command\": \"", n);
+      {
+        size_t e = json_escape (cmd + n, sizeof cmd - n - 3, name);
+
+        if (e == (size_t) -1)
+          {
+            rbody = "{\"error\": \"bad request\"}";
+            rlen = strlen (rbody);
+            code = 400; reason = "Bad Request"; ctype = "application/json";
+            goto respond;
+          }
+        n += e;
+      }
+      cmd[n++] = '"';
+      cmd[n++] = '}';
+      cmd[n] = '\0';
+      clen = n;
     }
   (void) method;
 
@@ -283,13 +383,23 @@ api_handle (const char *method, const char *path,
   if (alen < 0)
     {
       char buf[600];
-      int n = snprintf (buf, sizeof buf,
-                        "{\"error\": \"node unreachable\", \"node\": \"%s\"}",
-                        node);
-      if (n < 0 || (size_t) n >= sizeof buf)
-        n = 0;
+      size_t n = 0;
+      const char *head = "{\"error\": \"node unreachable\", \"node\": \"";
+
+      memcpy (buf, head, strlen (head));
+      n = strlen (head);
+      {
+        size_t e = json_escape (buf + n, sizeof buf - n - 3, node);
+
+        if (e == (size_t) -1)
+          e = 0;
+        n += e;
+      }
+      buf[n++] = '"';
+      buf[n++] = '}';
+      buf[n] = '\0';
       rbody = buf;
-      rlen = (size_t) n;
+      rlen = n;
       code = 502; reason = "Bad Gateway"; ctype = "application/json";
       goto respond;
     }
