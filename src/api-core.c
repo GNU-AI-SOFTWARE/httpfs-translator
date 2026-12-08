@@ -7,6 +7,27 @@
  * front-end both call api_handle(). */
 
 #include "api-core.h"
+/*
+ * ---------------------------------------------------------------------
+ *  NOTE DU DÉVELOPPEUR (style Delannoy)
+ * ---------------------------------------------------------------------
+ *  Rôle de ce fichier : le cœur HTTP/JSON de gnuai-api (phase E4),
+ *  partagé entre le front-end TCP (gnuai-api.c) et le traducteur Hurd
+ *  (api-trivfs-hooks.c).  api_parse_request() découpe une requête
+ *  brute ; api_handle() la route vers /orchestrate ou /db.
+ *
+ *  Règles de sûreté (audit) :
+ *    - la version HTTP est validée (1.0/1.1 seulement) ;
+ *    - deux en-têtes Content-Length = refus (smuggling) ;
+ *    - Transfer-Encoding: chunked = refus (non supporté) ;
+ *    - un Content-Length supérieur à API_REQ_MAX renvoie -2, traduit
+ *      en 413 par les front-ends (jamais de clamp silencieux) ;
+ *    - le chemin d'une requête GET est échappé (json_escape) avant
+ *      d'entrer dans l'objet commande {"command": "..."} : un chemin
+ *      contenant un guillemet ne doit pas injecter de JSON.
+ * ---------------------------------------------------------------------
+ */
+#include "api-core.h"
 
 #include <errno.h>
 #include <fcntl.h>
