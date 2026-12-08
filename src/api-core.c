@@ -31,6 +31,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <poll.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -39,7 +40,7 @@
 #include <strings.h>
 #include <unistd.h>
 
-#define NODE_READ_TIMEOUT_MS 3000
+#define NODE_READ_TIMEOUT_MS 30000
 
 /* api_parse_request return codes: 0 = ok, -1 = malformed (answer 400),
  * -2 = declared body too large (answer 413). */
@@ -207,7 +208,37 @@ static ssize_t
 node_roundtrip (const char *node, const char *cmd, size_t cmd_len,
                 char *out, size_t out_cap)
 {
-  int fd = open (node, O_WRONLY | O_APPEND);
+  /* Host test emulation (tests/e2e-env.sh): when the node has a ".in"
+   * sibling file, commands append there and the answer is read from
+   * the ".out" sibling (a growing regular file).  On the Hurd no
+   * such siblings exist and the node itself is used both ways. */
+  char wpath[600], rpath[600];
+  snprintf (wpath, sizeof wpath, "%s.in", node);
+  snprintf (rpath, sizeof rpath, "%s.out", node);
+  if (access (wpath, F_OK) != 0)
+    {
+      strncpy (wpath, node, sizeof wpath - 1);
+      wpath[sizeof wpath - 1] = '\0';
+      strncpy (rpath, node, sizeof rpath - 1);
+      rpath[sizeof rpath - 1] = '\0';
+    }
+  /* Host emulation: remember the answer-file size BEFORE writing the
+   * command — the engine may append its answer before we open the
+   * read side, and we must not skip it. */
+  off_t base = 0;
+  int host_pair = strcmp (rpath, node) != 0;
+  if (host_pair)
+    {
+      int bfd = open (rpath, O_RDONLY);
+      if (bfd >= 0)
+        {
+          struct stat st;
+          if (fstat (bfd, &st) == 0)
+            base = st.st_size;
+          close (bfd);
+        }
+    }
+  int fd = open (wpath, O_WRONLY | O_APPEND);
   if (fd < 0)
     return -1;
   ssize_t w = write (fd, cmd, cmd_len);
@@ -231,10 +262,14 @@ node_roundtrip (const char *node, const char *cmd, size_t cmd_len,
     }
   close (fd);
 
-  fd = open (node, O_RDONLY | O_NONBLOCK);
+  fd = open (rpath, O_RDONLY | O_NONBLOCK);
   if (fd < 0)
     return -1;
   size_t total = 0;
+  /* Host emulation: rpath is a growing file — skip what was already
+   * there before our command and wait for the engine's new bytes. */
+  if (host_pair && base > 0 && lseek (fd, base, SEEK_SET) < 0)
+    base = 0;
   for (int waited = 0; waited < NODE_READ_TIMEOUT_MS;)
     {
       struct pollfd pfd = { fd, POLLIN, 0 };
@@ -256,7 +291,20 @@ node_roundtrip (const char *node, const char *cmd, size_t cmd_len,
             break;
         }
       else if (n == 0)
-        break;
+        {
+          /* host emulation (.out file): EOF just means the engine has
+           * not appended the answer yet — keep polling until the
+           * timeout instead of returning an empty answer */
+          if (strcmp (rpath, node) == 0)
+            break;
+          if (waited >= NODE_READ_TIMEOUT_MS)
+            break;
+          /* poll() on a regular file returns at once: sleep for real
+           * or "waited" would inflate in a busy spin */
+          usleep (100000);
+          waited += 100;
+          continue;
+        }
       else if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)
         break;
     }

@@ -12,17 +12,20 @@
 set -u
 cd "$(dirname "$0")/.."
 
-if [ "${GNUAI_VM_TEST:-0}" != "1" ] || [ ! -e /orchestrate ] || [ ! -e /db ]; then
-    echo "test_api_e2e: SKIP: not in the Hurd VM (GNUAI_VM_TEST=1, /orchestrate and /db mounted)"
-    exit 77
-fi
+HERE=$(cd "$(dirname "$0")" && pwd)
+# shared VM/host environment: on the VM ORC=/orchestrate DB=/db; on a
+# Linux host both are emulated (file pairs + persistent engines + a
+# disposable PostgreSQL) by the orchestrator harness
+GNUAI_ROOT=${GNUAI_ROOT:-$(cd "$HERE/../.." && pwd)}
+. "$GNUAI_ROOT/orchestrator-translator/tests/e2e-env.sh"
+trap host_cleanup EXIT INT TERM
 
 BIN=src/gnuai-api
 [ -x "$BIN" ] || { echo "test_api_e2e: SKIP: $BIN not built"; exit 77; }
 command -v python3 >/dev/null 2>&1 || { echo "test_api_e2e: SKIP: no python3"; exit 77; }
 
 PORT=${GNUAI_API_E2E_PORT:-18097}
-"$BIN" --port $PORT --orchestrate /orchestrate --db /db 2>/tmp/api-e2e.log &
+"$BIN" --port $PORT --orchestrate "$ORC" --db "$DB" 2>/tmp/api-e2e.log &
 SRV=$!
 trap 'kill $SRV 2>/dev/null' EXIT
 sleep 1
@@ -38,7 +41,7 @@ i=0; while [ $i -lt 20 ]; do
     sleep 0.5; i=$((i+1))
 done
 
-python3 - "$PORT" <<'PYEOF' || exit 1
+python3 - "$PORT" "$DBW" "$DBR" <<'PYEOF' || exit 1
 import http.client, json, sys, time
 
 port = int(sys.argv[1])
@@ -130,11 +133,11 @@ c = http.client.HTTPConnection("127.0.0.1", port, timeout=240)
 # possible; read the count via the orchestrator history instead — the
 # metrics counter itself is built from the /db count, so compare with
 # the runs count exposed by /db through a direct node write below.
-db = open("/db", "a")
+db = open(sys.argv[2], "a")
 db.write('{"select": "runs", "limit": 1}\n')
 db.close()
 time.sleep(1)
-with open("/db") as f:
+with open(sys.argv[3]) as f:
     dbody = f.read()
 try:
     dcount = json.loads(dbody.strip().splitlines()[-1])["count"]
