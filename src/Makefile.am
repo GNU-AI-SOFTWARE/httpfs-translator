@@ -14,6 +14,11 @@
 bin_PROGRAMS = gnuai-api gnuai-api-translator
 gnuai_api_SOURCES = gnuai-api.c api-core.c api-core.h
 
+if HAVE_OPENSSL
+gnuai_api_CPPFLAGS = $(AM_CPPFLAGS) $(OPENSSL_CFLAGS)
+gnuai_api_LDADD = $(OPENSSL_LIBS)
+endif
+
 if ON_HURD
 gnuai_api_translator_SOURCES = api-main-hurd.c api-trivfs-hooks.c \
                                api-core.c api-core.h

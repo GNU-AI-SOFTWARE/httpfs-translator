@@ -1,23 +1,32 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* SPDX-FileCopyrightText: 2026 Claire Marie Coralie Énée <claire@gnu-ai.org> */
 
-/* gnuai-api.c — phase E4: TCP front-end of the GNU AI HTTP/JSON API.
+/* gnuai-api.c — phase E4 + 9.3: TCP front-end of the GNU AI HTTP/JSON API.
  * Pure POSIX sockets; runs on GNU/Hurd and any Linux host as an
  * ordinary process.  All routing lives in api-core.c, shared with the
  * Hurd translator front-end (gnuai-api-translator, node /api).
  *
  *   gnuai-api --port 8080 --orchestrate /orchestrate --db /db
+ *   gnuai-api --port 8443 --tls --cert server.crt --key server.key ...
  *
  * One request at a time (sequential accept loop), Connection: close.
  * The request body IS the command line written to the node; the node's
  * answer is returned verbatim (full HTTP response built by api-core).
+ *
+ * Phase 9.3: TLS support via OpenSSL (--tls --cert --key).  Without
+ * --tls, plain HTTP as before.
  */
+
+#ifdef HAVE_CONFIG_H
+#include <config.h>
+#endif
 
 #include "api-core.h"
 
 #include <errno.h>
 #include <netinet/in.h>
 #include <signal.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,31 +34,133 @@
 #include <sys/types.h>
 #include <unistd.h>
 
+#ifdef HAVE_OPENSSL
+#include <openssl/err.h>
+#include <openssl/ssl.h>
+#endif
+
 #define DEFAULT_PORT "8080"   /* string: printed with %s in usage */
 
 static const char *opt_port = DEFAULT_PORT;
 static const char *opt_orch = "/orchestrate";
 static const char *opt_db = "/db";
+static int opt_tls = 0;              /* phase 9.3: --tls */
+static const char *opt_cert = NULL;  /* phase 9.3: --cert PATH */
+static const char *opt_key = NULL;   /* phase 9.3: --key PATH */
+
+#ifdef HAVE_OPENSSL
+static SSL_CTX *ssl_ctx = NULL;
+#endif
 
 static void
 usage (FILE *out, const char *prog)
 {
   fprintf (out,
-           "Usage: %s [--port N] [--orchestrate PATH] [--db PATH]\n"
+           "Usage: %s [OPTIONS]\n"
            "  --port N           TCP port to listen on (default %s)\n"
            "  --orchestrate PATH /orchestrate node (default %s)\n"
            "  --db PATH          /db node (default %s)\n"
+#ifdef HAVE_OPENSSL
+           "  --tls              enable TLS/HTTPS (phase 9.3)\n"
+           "  --cert PATH        TLS certificate (PEM, required with --tls)\n"
+           "  --key PATH         TLS private key (PEM, required with --tls)\n"
+#endif
            "  -h, --help         display this help and exit\n"
            "  -V, --version      output version information and exit\n",
            prog, DEFAULT_PORT, "/orchestrate", "/db");
 }
 
-static void
-send_all (int fd, const char *buf, size_t len)
+/* Phase 9.3: initialize OpenSSL context for TLS server */
+static int
+tls_init (void)
 {
+#ifdef HAVE_OPENSSL
+  SSL_library_init ();
+  SSL_load_error_strings ();
+  OpenSSL_add_all_algorithms ();
+
+  ssl_ctx = SSL_CTX_new (TLS_server_method ());
+  if (ssl_ctx == NULL)
+    {
+      fprintf (stderr, "gnuai-api: SSL_CTX_new failed\n");
+      return -1;
+    }
+
+  /* Modern TLS only: TLS 1.2+ */
+  SSL_CTX_set_min_proto_version (ssl_ctx, TLS1_2_VERSION);
+
+  if (SSL_CTX_use_certificate_file (ssl_ctx, opt_cert, SSL_FILETYPE_PEM) <= 0)
+    {
+      fprintf (stderr, "gnuai-api: cannot load certificate %s\n", opt_cert);
+      ERR_print_errors_fp (stderr);
+      return -1;
+    }
+  if (SSL_CTX_use_PrivateKey_file (ssl_ctx, opt_key, SSL_FILETYPE_PEM) <= 0)
+    {
+      fprintf (stderr, "gnuai-api: cannot load private key %s\n", opt_key);
+      ERR_print_errors_fp (stderr);
+      return -1;
+    }
+  if (SSL_CTX_check_private_key (ssl_ctx) <= 0)
+    {
+      fprintf (stderr, "gnuai-api: private key does not match certificate\n");
+      return -1;
+    }
+  fprintf (stderr, "gnuai-api: TLS enabled (cert=%s)\n", opt_cert);
+  return 0;
+#else
+  fprintf (stderr, "gnuai-api: TLS support not compiled in (install libssl-dev)\n");
+  return -1;
+#endif
+}
+
+/* Phase 9.3: connection abstraction — plain fd or TLS */
+typedef struct
+  {
+    int fd;
+#ifdef HAVE_OPENSSL
+    SSL *ssl;
+#endif
+  } conn_t;
+
+static ssize_t
+conn_read (conn_t *c, void *buf, size_t len)
+{
+#ifdef HAVE_OPENSSL
+  if (c->ssl != NULL)
+    {
+      int r = SSL_read (c->ssl, buf, (int) len);
+      return r > 0 ? (ssize_t) r : -1;
+    }
+#endif
+  return read (c->fd, buf, len);
+}
+
+static void
+send_all (conn_t *c, const char *buf, size_t len)
+{
+#ifdef HAVE_OPENSSL
+  if (c->ssl != NULL)
+    {
+      const char *p = buf;
+      while (len > 0)
+        {
+          int n = SSL_write (c->ssl, p, (int) len);
+          if (n <= 0)
+            {
+              if (SSL_get_error (c->ssl, n) == SSL_ERROR_WANT_WRITE)
+                continue;
+              return;
+            }
+          p += n;
+          len -= (size_t) n;
+        }
+      return;
+    }
+#endif
   while (len > 0)
     {
-      ssize_t n = write (fd, buf, len);
+      ssize_t n = write (c->fd, buf, len);
       if (n <= 0)
         {
           if (errno == EINTR)
@@ -59,6 +170,19 @@ send_all (int fd, const char *buf, size_t len)
       buf += n;
       len -= (size_t) n;
     }
+}
+
+static void
+conn_close (conn_t *c)
+{
+#ifdef HAVE_OPENSSL
+  if (c->ssl != NULL)
+    {
+      SSL_shutdown (c->ssl);
+      SSL_free (c->ssl);
+    }
+#endif
+  close (c->fd);
 }
 
 int
@@ -82,12 +206,32 @@ main (int argc, char *argv[])
         opt_orch = argv[++i];
       else if (strcmp (argv[i], "--db") == 0 && i + 1 < argc)
         opt_db = argv[++i];
+#ifdef HAVE_OPENSSL
+      else if (strcmp (argv[i], "--tls") == 0)
+        opt_tls = 1;
+      else if (strcmp (argv[i], "--cert") == 0 && i + 1 < argc)
+        opt_cert = argv[++i];
+      else if (strcmp (argv[i], "--key") == 0 && i + 1 < argc)
+        opt_key = argv[++i];
+#endif
       else
         {
           fprintf (stderr, "gnuai-api: unknown option: %s\n", argv[i]);
           usage (stderr, argv[0]);
           return 2;
         }
+    }
+
+  /* Phase 9.3: TLS setup */
+  if (opt_tls)
+    {
+      if (opt_cert == NULL || opt_key == NULL)
+        {
+          fprintf (stderr, "gnuai-api: --tls requires --cert and --key\n");
+          return 2;
+        }
+      if (tls_init () != 0)
+        return 1;
     }
 
   signal (SIGPIPE, SIG_IGN);
@@ -124,8 +268,9 @@ main (int argc, char *argv[])
       perror ("listen");
       return 1;
     }
-  fprintf (stderr, "gnuai-api: listening on 127.0.0.1:%ld "
-           "(orchestrate=%s db=%s)\n", port, opt_orch, opt_db);
+  fprintf (stderr, "gnuai-api: listening on 127.0.0.1:%ld%s "
+           "(orchestrate=%s db=%s)\n", port, opt_tls ? " [TLS]" : "",
+           opt_orch, opt_db);
 
   static char req[API_REQ_MAX];
   static char resp[API_REQ_MAX + 512];
@@ -140,11 +285,31 @@ main (int argc, char *argv[])
           perror ("accept");
           return 1;
         }
+
+      conn_t conn;
+      conn.fd = cfd;
+#ifdef HAVE_OPENSSL
+      conn.ssl = NULL;
+      /* Phase 9.3: wrap the connection in TLS when enabled */
+      if (opt_tls && ssl_ctx)
+        {
+          conn.ssl = SSL_new (ssl_ctx);
+          SSL_set_fd (conn.ssl, cfd);
+          if (SSL_accept (conn.ssl) <= 0)
+            {
+              fprintf (stderr, "gnuai-api: TLS handshake failed\n");
+              ERR_print_errors_fp (stderr);
+              conn_close (&conn);
+              continue;
+            }
+        }
+#endif
+
       size_t used = 0;
       ssize_t n;
       int done = 0;
       while (!done && used < sizeof req - 1
-             && (n = read (cfd, req + used, sizeof req - 1 - used)) > 0)
+             && (n = conn_read (&conn, req + used, sizeof req - 1 - used)) > 0)
         {
           used += (size_t) n;
           req[used] = '\0';
@@ -163,7 +328,7 @@ main (int argc, char *argv[])
                     "HTTP/1.1 414 URI Too Long\r\n"
                     "Content-Type: application/json\r\n"
                     "Content-Length: 2\r\nConnection: close\r\n\r\n{}";
-                  send_all (cfd, r414, sizeof r414 - 1);
+                  send_all (&conn, r414, sizeof r414 - 1);
                 }
                 done = 1;
                 break;
@@ -184,7 +349,7 @@ main (int argc, char *argv[])
                                         opt_orch, opt_db,
                                         resp, sizeof resp);
               if (rlen > 0)
-                send_all (cfd, resp, rlen);
+                send_all (&conn, resp, rlen);
               done = 1;
             }
           else if (prc == -2)
@@ -192,7 +357,7 @@ main (int argc, char *argv[])
               static const char r413[] =
                 "HTTP/1.1 413 Payload Too Large\r\n"
                 "Content-Length: 2\r\nConnection: close\r\n\r\n{}";
-              send_all (cfd, r413, sizeof r413 - 1);
+              send_all (&conn, r413, sizeof r413 - 1);
               done = 1;
             }
         }
@@ -201,8 +366,19 @@ main (int argc, char *argv[])
           static const char r400[] =
             "HTTP/1.1 400 Bad Request\r\n"
             "Content-Length: 2\r\nConnection: close\r\n\r\n{}";
-          send_all (cfd, r400, sizeof r400 - 1);
+          send_all (&conn, r400, sizeof r400 - 1);
         }
-      close (cfd);
+#ifdef HAVE_OPENSSL
+      if (opt_tls && ssl_ctx)
+        {
+          SSL *ssl = (SSL *) (intptr_t) cfd;
+          int real_fd = SSL_get_fd (ssl);
+          SSL_shutdown (ssl);
+          SSL_free (ssl);
+          close (real_fd);
+        }
+      else
+#endif
+        conn_close (&conn);
     }
 }

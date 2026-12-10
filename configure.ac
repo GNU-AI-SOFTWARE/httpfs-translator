@@ -57,6 +57,16 @@ AM_CONDITIONAL([HAVE_MHD], [test "x$have_mhd" = "xyes"])
 AS_IF([test "x$have_mhd" = "xno"],
       [AC_MSG_WARN([libmicrohttpd not found: the test suite will not be built])])
 
+# Phase 9.3: OpenSSL for TLS in gnuai-api (optional — without it the
+# API runs plain HTTP only).
+PKG_CHECK_MODULES([OPENSSL], [openssl >= 3.0],
+                  [have_openssl=yes], [have_openssl=no])
+AM_CONDITIONAL([HAVE_OPENSSL], [test "x$have_openssl" = "xyes"])
+AS_IF([test "x$have_openssl" = "xyes"],
+      [AC_DEFINE([HAVE_OPENSSL], [1], [TLS support via OpenSSL])])
+AS_IF([test "x$have_openssl" = "xno"],
+      [AC_MSG_WARN([OpenSSL not found: gnuai-api will not support --tls (phase 9.3)])])
+
 AC_CONFIG_FILES([
     Makefile
     src/Makefile
