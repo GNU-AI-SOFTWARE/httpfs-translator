@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Claire Marie Coralie Énée <claire@gnu-ai.org>
+
 #!/bin/sh
 # test_api.sh — phase E4: gnuai-api serves the translator nodes over
 # HTTP/JSON.  The test uses plain files as fake nodes (the API writes
