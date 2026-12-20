@@ -24,7 +24,11 @@ BIN=src/gnuai-api
 [ -x "$BIN" ] || { echo "test_api_e2e: SKIP: $BIN not built"; exit 77; }
 command -v python3 >/dev/null 2>&1 || { echo "test_api_e2e: SKIP: no python3"; exit 77; }
 
-PORT=${GNUAI_API_E2E_PORT:-18097}
+PORT=${GNUAI_API_E2E_PORT:-$(python3 -c 'import socket
+s = socket.socket()
+s.bind(("127.0.0.1", 0))
+print(s.getsockname()[1])
+s.close()' 2>/dev/null || echo 18097)}
 "$BIN" --port $PORT --orchestrate "$ORC" --db "$DB" 2>/tmp/api-e2e.log &
 SRV=$!
 trap 'kill $SRV 2>/dev/null' EXIT
