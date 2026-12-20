@@ -288,7 +288,9 @@ node_roundtrip (const char *node, const char *cmd, size_t cmd_len,
       if (n > 0)
         {
           total += (size_t) n;
-          if (total >= out_cap - 1)
+          /* the protocol is one line per answer: stop as soon as the
+           * line is complete instead of waiting out the full timeout */
+          if (memchr (out, '\n', total) != NULL || total >= out_cap - 1)
             break;
         }
       else if (n == 0)

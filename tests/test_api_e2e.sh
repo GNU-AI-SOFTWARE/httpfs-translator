@@ -134,7 +134,7 @@ c = http.client.HTTPConnection("127.0.0.1", port, timeout=240)
 # metrics counter itself is built from the /db count, so compare with
 # the runs count exposed by /db through a direct node write below.
 db = open(sys.argv[2], "a")
-db.write('{"select": "runs", "limit": 1}\n')
+db.write('{"select": "runs", "limit": 1000}\n')
 db.close()
 time.sleep(1)
 with open(sys.argv[3]) as f:
