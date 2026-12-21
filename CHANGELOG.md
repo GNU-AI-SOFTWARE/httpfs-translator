@@ -8,6 +8,8 @@ SPDX-FileCopyrightText: 2026 Claire Marie Coralie Énée <claire@gnu-ai.org>
 Keep a Changelog format, semantic versioning. Frozen contracts never change
 silently: every evolution goes through a `version` bump.
 
+## [0.2.2] — 2026-12-21
+
 ## [0.2.0] — 2026-12-08
 
 ### Fixed
