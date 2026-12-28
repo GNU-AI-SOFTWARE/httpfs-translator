@@ -214,8 +214,11 @@ node_roundtrip (const char *node, const char *cmd, size_t cmd_len,
    * the ".out" sibling (a growing regular file).  On the Hurd no
    * such siblings exist and the node itself is used both ways. */
   char wpath[600], rpath[600];
-  snprintf (wpath, sizeof wpath, "%s.in", node);
-  snprintf (rpath, sizeof rpath, "%s.out", node);
+  /* a node path too long for the buffer must fail (502), never be
+     silently truncated into a different file */
+  if (snprintf (wpath, sizeof wpath, "%s.in", node) >= (int) sizeof wpath
+      || snprintf (rpath, sizeof rpath, "%s.out", node) >= (int) sizeof rpath)
+    return -1;
   if (access (wpath, F_OK) != 0)
     {
       strncpy (wpath, node, sizeof wpath - 1);

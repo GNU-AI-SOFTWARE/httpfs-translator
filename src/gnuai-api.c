@@ -368,17 +368,9 @@ main (int argc, char *argv[])
             "Content-Length: 2\r\nConnection: close\r\n\r\n{}";
           send_all (&conn, r400, sizeof r400 - 1);
         }
-#ifdef HAVE_OPENSSL
-      if (opt_tls && ssl_ctx)
-        {
-          SSL *ssl = (SSL *) (intptr_t) cfd;
-          int real_fd = SSL_get_fd (ssl);
-          SSL_shutdown (ssl);
-          SSL_free (ssl);
-          close (real_fd);
-        }
-      else
-#endif
-        conn_close (&conn);
+      /* conn_close handles both cases: TLS (SSL_shutdown/SSL_free on
+         conn.ssl) and plain fd.  Never cast the fd to an SSL*: that
+         is an invalid pointer dereference on every TLS connection. */
+      conn_close (&conn);
     }
 }

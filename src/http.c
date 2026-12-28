@@ -449,7 +449,11 @@ char *http_url_join (const char *base, const char *segment)
     size_t seg_len = strlen (segment);
 
     /* Worst encoding case: every byte becomes three ("%XX"), plus
-       the possible separator and the final NUL byte. */
+       the possible separator and the final NUL byte.  Refuse a
+       segment so large that seg_len * 3 would overflow size_t and
+       undersize the allocation. */
+    if (seg_len > ((size_t) -1 - base_len - 2) / 3)
+        return nullptr;
     size_t size = base_len + seg_len * 3 + 2;
     char *url = malloc (size);
     if (url == nullptr)

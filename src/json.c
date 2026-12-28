@@ -113,12 +113,21 @@ static void utf8_push (char **out, size_t *len, size_t *cap,
             tmp[1] = (unsigned char) (0x80 | (cp & 0x3F));
             n = 2;
         }
-    else
+    else if (cp < 0x10000)
         {
             tmp[0] = (unsigned char) (0xE0 | (cp >> 12));
             tmp[1] = (unsigned char) (0x80 | ((cp >> 6) & 0x3F));
             tmp[2] = (unsigned char) (0x80 | (cp & 0x3F));
             n = 3;
+        }
+    else
+        {
+            /* Surrogate pairs reach U+10000..U+10FFFF: four bytes. */
+            tmp[0] = (unsigned char) (0xF0 | (cp >> 18));
+            tmp[1] = (unsigned char) (0x80 | ((cp >> 12) & 0x3F));
+            tmp[2] = (unsigned char) (0x80 | ((cp >> 6) & 0x3F));
+            tmp[3] = (unsigned char) (0x80 | (cp & 0x3F));
+            n = 4;
         }
 
     if (*len + (size_t) n + 1 > *cap)

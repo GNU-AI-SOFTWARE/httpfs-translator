@@ -96,3 +96,5 @@ tests/test_ranged_reads
 
 # Automake dir stamps
 .dirstamp
+src/gnuai-api
+src/gnuai-api-translator
