@@ -17,6 +17,16 @@ OUTDIR="${1:-.}"
 HOSTNAME="${2:-localhost}"
 DAYS=365
 
+# HOSTNAME lands verbatim in the OpenSSL config file: a newline or
+# '=' in it would inject arbitrary config directives.  Allow only
+# DNS-label characters.
+case "$HOSTNAME" in
+    ''|*[!A-Za-z0-9.-]*)
+        echo "generate-certs: invalid hostname: '$HOSTNAME'" >&2
+        exit 2
+        ;;
+esac
+
 mkdir -p "$OUTDIR"
 
 CERT="$OUTDIR/server.crt"
@@ -52,8 +62,9 @@ echo "generate-certs: creating self-signed certificate for '$HOSTNAME' (valid $D
 echo "  cert: $CERT"
 echo "  key:  $KEY"
 
-# Generate private key (RSA 4096)
-openssl genrsa -out "$KEY" 4096 2>/dev/null
+# Generate private key (RSA 4096).  umask 077: the key must never be
+# briefly world-readable between creation and the chmod below.
+( umask 077 && openssl genrsa -out "$KEY" 4096 2>/dev/null )
 
 # Generate CSR and self-signed certificate
 openssl req -new -key "$KEY" -out "$CSR" -config "$CONF" 2>/dev/null

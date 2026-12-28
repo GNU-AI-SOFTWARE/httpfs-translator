@@ -25,6 +25,7 @@
 
 #include <errno.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -32,6 +33,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/types.h>
+#include <time.h>
 #include <unistd.h>
 
 #ifdef HAVE_OPENSSL
@@ -40,6 +42,20 @@
 #endif
 
 #define DEFAULT_PORT "8080"   /* string: printed with %s in usage */
+
+/* Slowloris guard: total wall-clock budget for reading one request
+ * (headers + body) on one connection, and per syscall timeout
+ * backstop.  The accept loop is sequential, so without this a single
+ * client dribbling bytes would block the whole server forever. */
+#define REQ_TIMEOUT_S 30
+
+static long
+now_ms (void)
+{
+  struct timespec ts;
+  clock_gettime (CLOCK_MONOTONIC, &ts);
+  return ts.tv_sec * 1000L + ts.tv_nsec / 1000000L;
+}
 
 static const char *opt_port = DEFAULT_PORT;
 static const char *opt_orch = "/orchestrate";
@@ -286,6 +302,14 @@ main (int argc, char *argv[])
           return 1;
         }
 
+      /* Per-syscall timeout backstop (also bounds a blocking
+         SSL_accept/SSL_read on a stalled client). */
+      struct timeval tv;
+      tv.tv_sec = REQ_TIMEOUT_S;
+      tv.tv_usec = 0;
+      setsockopt (cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+      setsockopt (cfd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+
       conn_t conn;
       conn.fd = cfd;
 #ifdef HAVE_OPENSSL
@@ -308,9 +332,35 @@ main (int argc, char *argv[])
       size_t used = 0;
       ssize_t n;
       int done = 0;
-      while (!done && used < sizeof req - 1
-             && (n = conn_read (&conn, req + used, sizeof req - 1 - used)) > 0)
+      /* overall deadline for the whole request (anti-slowloris) */
+      long deadline = now_ms () + REQ_TIMEOUT_S * 1000L;
+      while (!done && used < sizeof req - 1)
         {
+          long remain = deadline - now_ms ();
+          if (remain <= 0)
+            break;                  /* stalled client: give up */
+#ifdef HAVE_OPENSSL
+          if (conn.ssl != NULL && SSL_pending (conn.ssl) <= 0)
+            {
+              /* no decrypted bytes buffered: wait for the socket,
+                 but never past the deadline */
+              struct pollfd pfd = { cfd, POLLIN, 0 };
+              int pr = poll (&pfd, 1, (int) (remain > 30000 ? 30000
+                                                             : remain));
+              if (pr <= 0)
+                break;
+            }
+#else
+          {
+            struct pollfd pfd = { cfd, POLLIN, 0 };
+            int pr = poll (&pfd, 1, (int) (remain > 30000 ? 30000 : remain));
+            if (pr <= 0)
+              break;
+          }
+#endif
+          n = conn_read (&conn, req + used, sizeof req - 1 - used);
+          if (n <= 0)
+            break;
           used += (size_t) n;
           req[used] = '\0';
           /* A request line longer than 4 KiB is rejected at once

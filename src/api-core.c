@@ -20,7 +20,11 @@
  *  Safety rules (audit):
  *    - the HTTP version is validated (1.0/1.1 only);
  *    - two Content-Length headers = refusal (smuggling);
- *    - Transfer-Encoding: chunked = refusal (not supported);
+ *    - Transfer-Encoding (any spelling/spacing) = refusal;
+ *    - obs-fold continuation lines and whitespace before the ':'
+ *      of a field name = refusal (RFC 7230 §3.2.4, smuggling);
+ *    - a Content-Length value must be one integer + optional
+ *      whitespace, nothing else;
  *    - a Content-Length above API_REQ_MAX returns -2, translated
  *      to 413 by the front-ends (never a silent clamp);
  *    - the path of a GET request is escaped (json_escape) before
@@ -32,6 +36,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <stdbool.h>
 #include <sys/stat.h>
 #include <poll.h>
 #include <stdarg.h>
@@ -158,22 +163,63 @@ api_parse_request (const char *req, size_t len,
     if (he == NULL)
       return -1;                    /* incomplete request */
     header_end = (size_t) (he - req) + 4;
+
+    /* Header fields start AFTER the request line: a field name that
+       happens to open the request line is not a header.  The
+       request line itself never contains '\n', so the first '\n' of
+       the buffer ends it (it may sit right at HE when the header
+       section is empty). */
+    const char *hs = memchr (req, '\n', len);
+    if (hs == NULL)
+      return -1;
+    hs++;   /* first header line; the loop below stops at HE, so an
+               empty header section simply iterates zero times */
+
     const char *cl = NULL;
     int n_cl = 0;
-    for (const char *q = req; q + 15 < he; q++)
-      if ((q == req || q[-1] == '\n')
-          && strncasecmp (q, "Content-Length:", 15) == 0)
-        {
-          /* a second Content-Length is a smuggling vector: reject */
-          if (++n_cl > 1)
-            return -1;
-          cl = q + 15;
-        }
-    /* chunked bodies are not supported: reject instead of guessing */
-    for (const char *q = req; q + 17 < he; q++)
-      if ((q == req || q[-1] == '\n')
-          && strncasecmp (q, "Transfer-Encoding:", 18) == 0)
-        return -1;
+    for (const char *line = hs; line < he; )
+      {
+        const char *eol = memchr (line, '\n', (size_t) (he - line));
+        if (eol == NULL)
+          eol = he;                 /* cannot happen; stay safe */
+        size_t llen = (size_t) (eol - line);
+
+        /* obs-fold continuation line: forbidden in requests
+           (RFC 7230 §3.2.4).  A folded "Content-Length:" is a classic
+           smuggling vector — reject the whole request. */
+        if (llen > 0 && (line[0] == ' ' || line[0] == '\t'))
+          return -1;
+
+        /* field-name = token up to ':'.  Whitespace between the name
+           and the colon is invalid (RFC 7230 §3.2.4) and a known
+           parser-differential trick ("Transfer-Encoding : chunked"):
+           reject it instead of mis-parsing the field. */
+        const char *colon = memchr (line, ':', llen);
+        if (colon != NULL)
+          {
+            size_t nlen = (size_t) (colon - line);
+            bool bad_name = nlen == 0;
+
+            for (size_t k = 0; k < nlen; k++)
+              if (line[k] == ' ' || line[k] == '\t')
+                bad_name = true;
+            if (bad_name)
+              return -1;
+            if (nlen == 14 && strncasecmp (line, "Content-Length", 14) == 0)
+              {
+                /* a second Content-Length is a smuggling vector */
+                if (++n_cl > 1)
+                  return -1;
+                cl = colon + 1;
+              }
+            else if (nlen == 17
+                     && strncasecmp (line, "Transfer-Encoding", 17) == 0)
+              /* chunked bodies are not supported: reject instead of
+                 guessing, whatever the spacing around the colon */
+              return -1;
+          }
+        line = eol + 1;
+      }
     if (cl != NULL)
       {
         char numbuf[24];
@@ -186,8 +232,11 @@ api_parse_request (const char *req, size_t len,
         numbuf[n] = '\0';
         if (n == 0)
           return -1;                /* Content-Length without digits */
-        if (cl < he && *cl != '\r' && *cl != '\n' && *cl != ' '
-            && *cl != '\t')
+        /* only optional whitespace may follow the digits:
+           "Content-Length: 2 999" is a list, not a length */
+        while (cl < he && (*cl == ' ' || *cl == '\t'))
+          cl++;
+        if (cl < he && *cl != '\r' && *cl != '\n')
           return -1;                /* trailing garbage in the value */
         content_length = strtoul (numbuf, NULL, 10);
       }

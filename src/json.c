@@ -237,6 +237,17 @@ static int jstring (struct jscan *s, char **out, size_t *outlen)
                                     if (hex4 (s, &cp) != J_OK)
                                         { free (b); return J_ERR; }
 
+                                    /* A low surrogate (DC00-DFFF)
+                                       without a preceding high
+                                       surrogate is invalid: it would
+                                       be emitted as a 3-byte CESU-8
+                                       sequence, not UTF-8. */
+                                    if (cp >= 0xDC00 && cp <= 0xDFFF)
+                                        {
+                                            free (b);
+                                            return jfail (s, "lone low surrogate");
+                                        }
+
                                     /* Surrogate pair: D800-DBFF
                                        must be followed by
                                        DC00-DFFF. */

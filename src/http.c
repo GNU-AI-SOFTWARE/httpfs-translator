@@ -351,6 +351,24 @@ static int http_get_impl (enum http_mode mode, const char *url,
         goto leave;
     }
 
+    /* A 206 answer must describe the window we asked for: caching a
+       block received under a different Content-Range would serve
+       misplaced bytes (Range abuse from the server side). */
+    if (status == 206 && (mode == HTTP_MODE_RANGE || mode == HTTP_MODE_META))
+      {
+        const char *cr = header_value (headers.data, "Content-Range");
+        long long got = -1;
+
+        if (cr == nullptr || strncasecmp (cr, "bytes ", 6) != 0
+            || ! parse_ll (cr + 6, &got) || got != (long long) start)
+          {
+            snprintf (out->errstr, sizeof out->errstr,
+                      "206 Content-Range does not match the requested range");
+            err = EIO;
+            goto leave;
+          }
+      }
+
     out->body = body.data;
     out->body_len = body.len;
     out->headers = headers.data;
