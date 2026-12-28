@@ -10,22 +10,22 @@
 #include "api-core.h"
 /*
  * ---------------------------------------------------------------------
- *  NOTE DU DÉVELOPPEUR (style Delannoy)
+ *  DEVELOPER NOTE (Delannoy style)
  * ---------------------------------------------------------------------
- *  Rôle de ce fichier : le cœur HTTP/JSON de gnuai-api (phase E4),
- *  partagé entre le front-end TCP (gnuai-api.c) et le traducteur Hurd
- *  (api-trivfs-hooks.c).  api_parse_request() découpe une requête
- *  brute ; api_handle() la route vers /orchestrate ou /db.
+ *  Role of this file: the HTTP/JSON core of gnuai-api (phase E4),
+ *  shared between the TCP front-end (gnuai-api.c) and the Hurd
+ *  translator (api-trivfs-hooks.c).  api_parse_request() splits a
+ *  raw request; api_handle() routes it to /orchestrate or /db.
  *
- *  Règles de sûreté (audit) :
- *    - la version HTTP est validée (1.0/1.1 seulement) ;
- *    - deux en-têtes Content-Length = refus (smuggling) ;
- *    - Transfer-Encoding: chunked = refus (non supporté) ;
- *    - un Content-Length supérieur à API_REQ_MAX renvoie -2, traduit
- *      en 413 par les front-ends (jamais de clamp silencieux) ;
- *    - le chemin d'une requête GET est échappé (json_escape) avant
- *      d'entrer dans l'objet commande {"command": "..."} : un chemin
- *      contenant un guillemet ne doit pas injecter de JSON.
+ *  Safety rules (audit):
+ *    - the HTTP version is validated (1.0/1.1 only);
+ *    - two Content-Length headers = refusal (smuggling);
+ *    - Transfer-Encoding: chunked = refusal (not supported);
+ *    - a Content-Length above API_REQ_MAX returns -2, translated
+ *      to 413 by the front-ends (never a silent clamp);
+ *    - the path of a GET request is escaped (json_escape) before
+ *      entering the command object {"command": "..."}: a path
+ *      containing a double quote must not inject JSON.
  * ---------------------------------------------------------------------
  */
 #include "api-core.h"

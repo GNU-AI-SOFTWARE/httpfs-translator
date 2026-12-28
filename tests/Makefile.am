@@ -1,20 +1,20 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 Claire Marie Coralie Énée <claire@gnu-ai.org>
 
-# Le drapeau C23 est détecté par configure ; la couche transport
-# (src/http.c) est compilée dans le même mode que le traducteur.
+# The C23 flag is detected by configure; the transport layer
+# (src/http.c) is compiled in the same mode as the translator.
 AM_CFLAGS = $(C23_CFLAGS) -D_POSIX_C_SOURCE=200112L -Wall -Wextra \
             $(CURL_CFLAGS)
 
-# test_url ne touche pas au réseau : il vérifie la construction
-# d'URL (http_url_join) et est donc toujours construit.
+# test_url does not touch the network: it checks URL construction
+# (http_url_join) and is therefore always built.
 check_PROGRAMS = test_url
 test_url_SOURCES = test_url.c $(top_srcdir)/src/http.c
 test_url_CPPFLAGS = -I$(top_srcdir)/src
 test_url_LDADD = $(CURL_LIBS)
 
-# Phase 3 : les analyseurs (parsers) sont du pur POSIX C23 — aucune dépendance,
-# aucun réseau, aucune machine Hurd : les suites s'exécutent partout.
+# Phase 3: the parsers are pure POSIX C23 — no dependencies,
+# no network, no Hurd machine: the suites run everywhere.
 check_PROGRAMS += test_json test_html test_csv
 
 test_json_SOURCES = test_json.c $(top_srcdir)/src/doc.c $(top_srcdir)/src/json.c

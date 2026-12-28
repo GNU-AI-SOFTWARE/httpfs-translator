@@ -13,7 +13,7 @@ silently: every evolution goes through a `version` bump.
 ## [0.2.0] — 2026-12-08
 
 ### Fixed
-- gnuai-api : version HTTP validée, Content-Length dupliqué refusé, Transfer-Encoding refusé, 413 au lieu d'un clamp silencieux ; le chemin GET est échappé dans l'objet commande (anti-injection JSON)
+- gnuai-api: HTTP version validated, duplicate Content-Length refused, Transfer-Encoding refused, 413 instead of a silent clamp; the GET path is escaped in the command object (anti-JSON-injection)
 
 ## [0.1.1] — 2026-11-22
 
@@ -22,39 +22,39 @@ silently: every evolution goes through a `version` bump.
 ## [Unreleased]
 
 ### Fixed
-- build Hurd : `processor_name_array_t` déclaré avant tout header mach
-  dans api-trivfs-hooks.c
-- `api-core.c` node_roundtrip : support des paires .in/.out (émulation
-  host des nœuds), offset de lecture pris AVANT l'écriture, vrai sleep
+- build Hurd: `processor_name_array_t` declared before any mach header
+  in api-trivfs-hooks.c
+- `api-core.c` node_roundtrip: support for .in/.out pairs (node-host
+  emulation), read offset taken BEFORE the write, real sleep
   anti busy-spin, NODE_READ_TIMEOUT_MS 3 s -> 30 s
 
 ### Added
-- `tests/test_api_e2e.sh` tourne aussi sur le host (harnais partagé
-  orchestrator/tests/e2e-env.sh) — plus de SKIP hors VM
+- `tests/test_api_e2e.sh` also runs on the host (shared harness
+  orchestrator/tests/e2e-env.sh) — no more SKIP outside the VM
 
 
-### Ajouté (post-0.1.2)
+### Added (post-0.1.2)
 
-- **Robustesse** : `parserfs` — plus d'écriture au-delà du mapping
-  dirent 64 Ko, plus de deadlock `..` à la racine ; `gnuai-api` — ligne de
-  requête > 4 Ko répond 414 (anti-deadlock), méthodes inconnues → 405,
-  longueurs de send_all corrigées, 404 avec chemin échappé en JSON
-- `tests/test_security_api.sh` : HTTP hostile (chemins cités/longs,
-  body 1 MiB, Content-Length menteur, méthode interdite)
+- **Robustness**: `parserfs` — no more writes beyond the 64 KiB dirent
+  mapping, no more `..` deadlock at the root; `gnuai-api` — request
+  line > 4 KiB answers 414 (anti-deadlock), unknown methods → 405,
+  send_all lengths fixed, 404 with path escaped in JSON
+- `tests/test_security_api.sh`: hostile HTTP (quoted/long paths,
+  1 MiB body, lying Content-Length, forbidden method)
 
-### Modifié
+### Changed
 
-- **Reset de version à 0.1.0** : la v1.0.0 avait été coupée par le tail d'un
-  bootstrap raté (avant le merge des PRs de versioning). `VERSION` repasse à
-  0.1.0, la section `## [1.0.0]` devient `## [0.1.0]` et le tag `v1.0.0` est
-  supprimé ; le versionnage itératif repart de 0.1.0 → 0.1.1 → …
+- **Version reset to 0.1.0**: v1.0.0 had been cut by the tail of a
+  failed bootstrap (before the versioning PRs were merged). `VERSION` goes back to
+  0.1.0, the `## [1.0.0]` section becomes `## [0.1.0]` and the `v1.0.0` tag is
+  deleted; iterative versioning restarts from 0.1.0 → 0.1.1 → …
 
-### Ajouté
+### Added
 
-- **Versionnage itératif** : `scripts/release.sh iterate` (bump patch auto à
-  chaque itération : 0.1.0 → 0.1.1 → 0.1.2 …, `--all` pour toute la pile),
+- **Iterative versioning**: `scripts/release.sh iterate` (auto patch bump at
+  each iteration: 0.1.0 → 0.1.1 → 0.1.2 …, `--all` for the whole stack),
   helper `scripts/version.sh` (`--next`, `--check`), doc `docs/VERSIONING.md`
-  (section « Versionnage itératif »).
+  (section "Iterative versioning").
 
 ### Fixed
 

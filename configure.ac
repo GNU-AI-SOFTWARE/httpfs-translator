@@ -25,8 +25,8 @@ case "$host_os" in
 esac
 AM_CONDITIONAL([ON_HURD], [test "x$hurd_system" = xyes])
 
-# Le projet est écrit en C23 ; certains compilateurs nomment encore ce
-# mode « c2x ».  Exiger l'un des deux.
+# The project is written in C23; some compilers still call this
+# mode "c2x".  Require one or the other.
 AC_CACHE_CHECK([whether the C compiler accepts C23], [httpfs_cv_c23], [
   httpfs_cv_c23=no
   for httpfs_flag in -std=c23 -std=c2x; do

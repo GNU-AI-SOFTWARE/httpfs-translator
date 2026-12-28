@@ -22,12 +22,12 @@
 #ifdef HAVE_CONFIG_H
 /*
  * ---------------------------------------------------------------------
- *  NOTE DU DÉVELOPPEUR (style Delannoy)
+ *  DEVELOPER NOTE (Delannoy style)
  * ---------------------------------------------------------------------
- *  Rôle de ce fichier : le traducteur /web — monte une URL HTTP comme
- *  un système de fichiers lisible (cat /web/...).  Le contenu est
- *  mis en cache par blocs (blocks.c) ; les lectures partielles
- *  (Range) passent par http.c (libcurl).
+ *  Role of this file: the /web translator — mounts an HTTP URL as
+ *  a readable filesystem (cat /web/...).  The content is cached
+ *  by blocks (blocks.c); partial reads (Range) go through
+ *  http.c (libcurl).
  * ---------------------------------------------------------------------
  */
 #include <config.h>
