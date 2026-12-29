@@ -43,6 +43,11 @@ constexpr long HTTP_MAX_REDIRECTS     = 10;
 /* User-Agent string presented to servers. */
 constexpr char HTTP_USER_AGENT[] = "GNU-AI-httpfs/0.3 (Hurd translator)";
 
+/* A 206 answer may deliver at most the requested window plus this
+   slack: anything much larger means the server ignored the Range
+   header while claiming 206 (see http_get_impl). */
+constexpr size_t HTTP_RANGE_BODY_SLACK = 64 * 1024;
+
 /* The request flavors shared by the public functions. */
 enum http_mode
 {
@@ -97,27 +102,17 @@ static int buf_append (struct http_buf *b, const char *bytes, size_t n)
  * libcurl write callbacks
  * ------------------------------------------------------------------ */
 
-/* Body reception: every block delivered by libcurl is appended to
-   the caller's buffer.  Returning 0 would abort the transfer. */
-static size_t cb_body (char *ptr, size_t size, size_t nmemb, void *opaque)
+/* Reception callback shared by body and headers: every block
+   delivered by libcurl (body bytes, or raw header lines including
+   status lines such as "HTTP/1.1 200 OK") is appended to the
+   caller's buffer.  Returning 0 would abort the transfer. */
+static size_t cb_append (char *ptr, size_t size, size_t nmemb, void *opaque)
 {
     struct http_buf *b = opaque;
     size_t n = size * nmemb;
 
     if (buf_append (b, ptr, n) != 0)
         return 0;               /* abort: libcurl sees a short write */
-    return n;
-}
-
-/* Header reception: every raw line (including status lines such as
-   "HTTP/1.1 200 OK") is appended to the header block. */
-static size_t cb_headers (char *ptr, size_t size, size_t nmemb, void *opaque)
-{
-    struct http_buf *b = opaque;
-    size_t n = size * nmemb;
-
-    if (buf_append (b, ptr, n) != 0)
-        return 0;
     return n;
 }
 
@@ -183,6 +178,31 @@ static bool parse_ll (const char *s, long long *out)
 }
 
 /*
+ * last_status_line — the status line of the LAST response in the
+ * header buffer.
+ *
+ * The header buffer is one byte longer than headers->len because
+ * http_get_impl appends the terminating NUL.  With redirects
+ * (FOLLOWLOCATION) the buffer holds one block per hop: only the
+ * LAST response describes the body we kept, so every header search
+ * that must describe the final answer starts here, never at the
+ * first hop's (a redirect chain would otherwise leave a stale
+ * Content-Range/Content-Length in charge).
+ */
+static const char *last_status_line (const struct http_buf *headers)
+{
+    const char *hdrs = headers->data != nullptr ? headers->data : "";
+    const char *last = hdrs;
+
+    for (const char *p = strstr (hdrs, "HTTP/"); p != nullptr;
+         p = strstr (p + 1, "HTTP/"))
+        if (p == hdrs || p[-1] == '\n')
+            last = p;
+
+    return last;
+}
+
+/*
  * size_total_of — best known size of the whole resource.
  *
  *   - the total of "Content-Range: bytes x-y/TOTAL" is
@@ -195,19 +215,7 @@ static bool parse_ll (const char *s, long long *out)
 static long long size_total_of (const struct http_buf *headers,
                                 size_t body_len)
 {
-    /* The header buffer is one byte longer than headers->len because
-       http_get_impl appends the terminating NUL.  With redirects
-       (FOLLOWLOCATION) the buffer holds one block per hop: only the
-       LAST response describes the body we kept, so the search starts
-       at the last status line, never at the first hop's. */
-    const char *hdrs = headers->data != nullptr ? headers->data : "";
-    const char *last = hdrs;
-
-    for (const char *p = strstr (hdrs, "HTTP/"); p != nullptr;
-         p = strstr (p + 1, "HTTP/"))
-        if (p == hdrs || p[-1] == '\n')
-            last = p;
-
+    const char *last = last_status_line (headers);
     const char *cr = header_value (last, "Content-Range");
     long long v;
 
@@ -265,9 +273,9 @@ static int http_get_impl (enum http_mode mode, const char *url,
 
     /* --- Request configuration ---------------------------------- */
     curl_easy_setopt (curl, CURLOPT_URL, url);
-    curl_easy_setopt (curl, CURLOPT_WRITEFUNCTION, cb_body);
+    curl_easy_setopt (curl, CURLOPT_WRITEFUNCTION, cb_append);
     curl_easy_setopt (curl, CURLOPT_WRITEDATA, &body);
-    curl_easy_setopt (curl, CURLOPT_HEADERFUNCTION, cb_headers);
+    curl_easy_setopt (curl, CURLOPT_HEADERFUNCTION, cb_append);
     curl_easy_setopt (curl, CURLOPT_HEADERDATA, &headers);
     curl_easy_setopt (curl, CURLOPT_USERAGENT, HTTP_USER_AGENT);
     curl_easy_setopt (curl, CURLOPT_NOSIGNAL, 1L);        /* thread-safe  */
@@ -353,10 +361,13 @@ static int http_get_impl (enum http_mode mode, const char *url,
 
     /* A 206 answer must describe the window we asked for: caching a
        block received under a different Content-Range would serve
-       misplaced bytes (Range abuse from the server side). */
+       misplaced bytes (Range abuse from the server side).  The
+       Content-Range is searched from the LAST status line: with a
+       redirect chain the first hop's headers are stale. */
     if (status == 206 && (mode == HTTP_MODE_RANGE || mode == HTTP_MODE_META))
       {
-        const char *cr = header_value (headers.data, "Content-Range");
+        const char *cr = header_value (last_status_line (&headers),
+                                       "Content-Range");
         long long got = -1;
 
         if (cr == nullptr || strncasecmp (cr, "bytes ", 6) != 0
@@ -364,6 +375,22 @@ static int http_get_impl (enum http_mode mode, const char *url,
           {
             snprintf (out->errstr, sizeof out->errstr,
                       "206 Content-Range does not match the requested range");
+            err = EIO;
+            goto leave;
+          }
+
+        /* ... and the body must not be much larger than the window we
+           asked for: a 206 delivering far more than [start, end] means
+           the server ignored the range while claiming 206, and caching
+           such a body would let one response blow the caller's block
+           budget.  (HTTP_MODE_META is exempt: its body is already
+           capped by CURLOPT_MAXFILESIZE_LARGE, and a range-ignoring
+           server must still yield its metadata through the probe.) */
+        if (mode == HTTP_MODE_RANGE && end >= start
+            && body.len > (end - start + 1) + HTTP_RANGE_BODY_SLACK)
+          {
+            snprintf (out->errstr, sizeof out->errstr,
+                      "206 body much larger than the requested range");
             err = EIO;
             goto leave;
           }

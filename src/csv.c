@@ -99,6 +99,22 @@ static void row_free (struct csv_row *r)
     free (r->cells);
 }
 
+/* dup_bytes — length-preserving copy of S[0..LEN): a cell may contain
+   an embedded NUL, where strdup() would truncate the copy and make
+   doc_file() over-read past the shorter allocation. */
+static char *dup_bytes (const char *s, size_t len)
+{
+    char *p = malloc (len + 1);
+    if (p == NULL)
+        {
+            fprintf (stderr, "csv: out of memory\n");
+            abort ();
+        }
+    memcpy (p, s, len);
+    p[len] = '\0';
+    return p;
+}
+
 /* ------------------------------------------------------------------ */
 /* Delimiter sniffing
  * ------------------------------------------------------------------ */
@@ -370,7 +386,8 @@ struct doc_node *csv_to_doc (const char *buf, size_t len, char delim,
                 {
                     if (c < header->n)
                         doc_file (dir_row, colname[c],
-                                  strdup (rows[r].cells[c].text),
+                                  dup_bytes (rows[r].cells[c].text,
+                                             rows[r].cells[c].len),
                                   rows[r].cells[c].len);
                     else
                         {
@@ -381,7 +398,8 @@ struct doc_node *csv_to_doc (const char *buf, size_t len, char delim,
                             char *fname = doc_unique_name (dir_row, extra,
                                                            strlen (extra));
                             doc_file (dir_row, fname,
-                                      strdup (rows[r].cells[c].text),
+                                      dup_bytes (rows[r].cells[c].text,
+                                                 rows[r].cells[c].len),
                                       rows[r].cells[c].len);
                             free (fname);
                         }

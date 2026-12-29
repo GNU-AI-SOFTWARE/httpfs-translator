@@ -43,6 +43,8 @@ httpfs_SOURCES = \
     httpfs.h \
     netfs.c \
     netfs_internal.h \
+    netfs_ro_stubs.h \
+    fnv1a.h \
     util.c \
     blocks.c \
     cache.c \
@@ -62,7 +64,9 @@ PARSERFS_SOURCES = \
     options.c \
     options.h \
     parserfs.c \
-    parserfs.h
+    parserfs.h \
+    netfs_ro_stubs.h \
+    fnv1a.h
 
 htmlfs_SOURCES = $(PARSERFS_SOURCES) html.c html.h htmlfs.c
 jsonfs_SOURCES = $(PARSERFS_SOURCES) json.c json.h jsonfs.c

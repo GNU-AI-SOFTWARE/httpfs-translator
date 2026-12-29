@@ -32,7 +32,6 @@
  *      containing a double quote must not inject JSON.
  * ---------------------------------------------------------------------
  */
-#include "api-core.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -380,6 +379,29 @@ appendf (char *out, size_t cap, size_t off, const char *fmt, ...)
   if (w < 0 || (size_t) w >= cap - off)
     return 0;
   return off + (size_t) w;
+}
+
+/* api_simple_error — the canned answer for a request that never
+ * reached api_handle: PRC is the api_parse_request result
+ * (-1 malformed -> 400, -2 body too large -> 413).  Shared by all
+ * three front-ends so the bytes on the wire are identical everywhere.
+ * Returns the response length, 0 if it does not fit. */
+size_t
+api_simple_error (int prc, char *out, size_t out_cap)
+{
+  static const char bad[] =
+      "HTTP/1.1 400 Bad Request\r\nContent-Length: 2\r\n"
+      "Connection: close\r\n\r\n{}";
+  static const char r413[] =
+      "HTTP/1.1 413 Payload Too Large\r\nContent-Length: 2\r\n"
+      "Connection: close\r\n\r\n{}";
+  const char *msg = prc == -2 ? r413 : bad;
+  size_t ml = prc == -2 ? sizeof r413 - 1 : sizeof bad - 1;
+
+  if (ml > out_cap)
+    return 0;
+  memcpy (out, msg, ml);
+  return ml;
 }
 
 size_t

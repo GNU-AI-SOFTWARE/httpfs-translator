@@ -16,6 +16,7 @@
 #include <hurd/netfs.h>
 
 #include "httpfs.h"
+#include "fnv1a.h"
 
 /* Directory entry construction (cf. ftpfs conventions). */
 #define DIRENT_ALIGN     4
@@ -33,7 +34,6 @@
 #endif
 
 /* util.c */
-uint64_t fnv1a (const char *s);
 ino_t ino_of (const struct netnode *nn);
 bool reserved_name (const char *name, enum httpfs_kind *kind);
 

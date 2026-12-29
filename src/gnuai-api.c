@@ -49,6 +49,11 @@
  * client dribbling bytes would block the whole server forever. */
 #define REQ_TIMEOUT_S 30
 
+/* send_all backstop: a TLS peer that never becomes writable must not
+ * spin the WANT_WRITE loop forever — bound it by a wall-clock
+ * deadline AND a retry count. */
+#define SEND_MAX_RETRIES 10000
+
 static long
 now_ms (void)
 {
@@ -105,6 +110,19 @@ tls_init (void)
   /* Modern TLS only: TLS 1.2+ */
   SSL_CTX_set_min_proto_version (ssl_ctx, TLS1_2_VERSION);
 
+  /* AEAD-only cipher suites for TLS 1.2 (GCM / ChaCha20-Poly1305,
+   * all with ephemeral ECDHE key exchange: no CBC, no static RSA),
+   * and no renegotiation at all.  (TLS 1.3 suites are AEAD-only by
+   * design and are not governed by the cipher list.) */
+  SSL_CTX_set_cipher_list (ssl_ctx,
+                           "ECDHE-ECDSA-AES128-GCM-SHA256:"
+                           "ECDHE-RSA-AES128-GCM-SHA256:"
+                           "ECDHE-ECDSA-AES256-GCM-SHA384:"
+                           "ECDHE-RSA-AES256-GCM-SHA384:"
+                           "ECDHE-ECDSA-CHACHA20-POLY1305:"
+                           "ECDHE-RSA-CHACHA20-POLY1305");
+  SSL_CTX_set_options (ssl_ctx, SSL_OP_NO_RENEGOTIATION);
+
   if (SSL_CTX_use_certificate_file (ssl_ctx, opt_cert, SSL_FILETYPE_PEM) <= 0)
     {
       fprintf (stderr, "gnuai-api: cannot load certificate %s\n", opt_cert);
@@ -159,12 +177,18 @@ send_all (conn_t *c, const char *buf, size_t len)
   if (c->ssl != NULL)
     {
       const char *p = buf;
+      /* WANT_WRITE can repeat indefinitely on a stalled peer: cap the
+         loop by a deadline and a retry count, then give up. */
+      long deadline = now_ms () + REQ_TIMEOUT_S * 1000L;
+      int retries = 0;
       while (len > 0)
         {
           int n = SSL_write (c->ssl, p, (int) len);
           if (n <= 0)
             {
-              if (SSL_get_error (c->ssl, n) == SSL_ERROR_WANT_WRITE)
+              if (SSL_get_error (c->ssl, n) == SSL_ERROR_WANT_WRITE
+                  && ++retries <= SEND_MAX_RETRIES
+                  && now_ms () < deadline)
                 continue;
               return;
             }
@@ -208,7 +232,8 @@ main (int argc, char *argv[])
     {
       if (strcmp (argv[i], "--version") == 0 || strcmp (argv[i], "-V") == 0)
         {
-          printf ("gnuai-api (GNU AI httpfs-translator) 0.1.2 — GPLv3+\n");
+          printf ("gnuai-api (GNU AI httpfs-translator) %s — GPLv3+\n",
+                  VERSION);
           return 0;
         }
       if (strcmp (argv[i], "--help") == 0 || strcmp (argv[i], "-h") == 0)
@@ -402,21 +427,22 @@ main (int argc, char *argv[])
                 send_all (&conn, resp, rlen);
               done = 1;
             }
-          else if (prc == -2)
+          else
             {
-              static const char r413[] =
-                "HTTP/1.1 413 Payload Too Large\r\n"
-                "Content-Length: 2\r\nConnection: close\r\n\r\n{}";
-              send_all (&conn, r413, sizeof r413 - 1);
+              /* -1 malformed -> 400, -2 oversized body -> 413 */
+              char err[128];
+              size_t el = api_simple_error (prc, err, sizeof err);
+              if (el > 0)
+                send_all (&conn, err, el);
               done = 1;
             }
         }
       if (!done && used > 0)
         {
-          static const char r400[] =
-            "HTTP/1.1 400 Bad Request\r\n"
-            "Content-Length: 2\r\nConnection: close\r\n\r\n{}";
-          send_all (&conn, r400, sizeof r400 - 1);
+          char err[128];
+          size_t el = api_simple_error (-1, err, sizeof err);
+          if (el > 0)
+            send_all (&conn, err, el);
         }
       /* conn_close handles both cases: TLS (SSL_shutdown/SSL_free on
          conn.ssl) and plain fd.  Never cast the fd to an SSL*: that

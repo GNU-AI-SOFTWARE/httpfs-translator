@@ -6,6 +6,10 @@
  * HTTP response to stdout.  Lets the test suite drive the translator
  * front-end logic without settrans. */
 
+#ifdef HAVE_CONFIG_H
+#include <config.h>
+#endif
+
 #include "api-core.h"
 
 #include <stdio.h>
@@ -35,8 +39,8 @@ main (int argc, char *argv[])
     {
       if (strcmp (argv[i], "--version") == 0 || strcmp (argv[i], "-V") == 0)
         {
-          printf ("gnuai-api-translator (GNU AI httpfs-translator) 0.1.2"
-                  " — GPLv3+\n");
+          printf ("gnuai-api-translator (GNU AI httpfs-translator) %s"
+                  " — GPLv3+\n", VERSION);
           return 0;
         }
       if (strcmp (argv[i], "--help") == 0 || strcmp (argv[i], "-h") == 0)
@@ -100,19 +104,7 @@ main (int argc, char *argv[])
     rlen = api_handle (method, path, body, body_len,
                        api_orch_node, api_db_node, resp, sizeof resp);
   if (rlen == 0)
-    {
-      static const char bad[] =
-          "HTTP/1.1 400 Bad Request\r\nContent-Length: 2\r\n"
-          "Connection: close\r\n\r\n{}";
-      static const char r413[] =
-          "HTTP/1.1 413 Payload Too Large\r\nContent-Length: 2\r\n"
-          "Connection: close\r\n\r\n{}";
-      const char *msg = prc == -2 ? r413 : bad;
-      size_t ml = prc == -2 ? sizeof r413 - 1 : sizeof bad - 1;
-
-      memcpy (resp, msg, ml);
-      rlen = ml;
-    }
+    rlen = api_simple_error (prc, resp, sizeof resp);
   fwrite (resp, 1, rlen, stdout);
   return 0;
 }

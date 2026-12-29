@@ -31,18 +31,9 @@
  * Utilities
  * ------------------------------------------------------------------ */
 
-/* fnv1a — 64-bit FNV-1a hash of a string.  Used to derive inode
-   numbers that are stable and reproducible from the URLs. */
-uint64_t fnv1a (const char *s)
-{
-    uint64_t h = 14695981039346656037ULL;
-    for (const unsigned char *p = (const unsigned char *) s; *p != '\0'; p++)
-    {
-        h ^= (uint64_t) *p;
-        h *= 1099511628211ULL;
-    }
-    return h;
-}
+/* fnv1a lives in fnv1a.h (shared with the parser chain, included via
+   netfs_internal.h): it derives inode numbers that are stable and
+   reproducible from the URLs. */
 
 /* ino_of — inode number of a node, derived from its URL and its
    kind (the content/headers/status views of one directory thus get

@@ -90,11 +90,16 @@ static int install_block (struct netnode *nn, struct httpfs_block *blk)
     nn->block_newest = blk;
     nn->block_bytes += blk->len;
 
-    /* Evict from the FIFO front while the budget is exceeded.  The
-       block just installed is at the back, so it survives as long
-       as the budget covers at least one block — which it does. */
+    /* Evict from the FIFO front while the budget is exceeded — but
+       NEVER the block just installed: a single block may legitimately
+       exceed the whole budget (a server can answer a 64 KiB range
+       request with more), and evicting it would free the very block
+       the caller is about to use (use-after-free in read_blocks).
+       The oversized block simply stays until a newer install pushes
+       it to the front. */
     while (nn->block_bytes > HTTPFS_BLOCK_CACHE_BYTES
-           && nn->block_oldest != nullptr)
+           && nn->block_oldest != nullptr
+           && nn->block_oldest != blk)
     {
         struct httpfs_block *victim = nn->block_oldest;
 
@@ -110,6 +115,28 @@ static int install_block (struct netnode *nn, struct httpfs_block *blk)
         free (victim);
     }
 
+    return 0;
+}
+
+/*
+ * install_empty_block — cache an empty window (an EOF marker) for
+   block IDX.  NN's res_lock must be held.  Returns 0 with *OUT set,
+   or an errno (the block is freed on failure).
+ */
+static int install_empty_block (struct netnode *nn, uint64_t idx,
+                                struct httpfs_block **out)
+{
+    struct httpfs_block *b = malloc (sizeof *b);
+    if (b == nullptr)
+        return ENOMEM;
+    b->idx = idx;
+    b->len = 0;
+    b->data = nullptr;
+    b->older = b->newer = nullptr;
+    int err = install_block (nn, b);
+    if (err != 0)
+        return err;
+    *out = b;
     return 0;
 }
 
@@ -138,22 +165,7 @@ static int fetch_block (struct netnode *nn, uint64_t idx,
        top of the address space would make idx*BS wrap: treat that as
        beyond the resource (empty block = EOF), never as block 0. */
     if (idx > (UINT64_MAX - HTTPFS_BLOCK_SIZE) / HTTPFS_BLOCK_SIZE)
-      {
-        int e;
-
-        b = malloc (sizeof *b);
-        if (b == nullptr)
-            return ENOMEM;
-        b->idx = idx;
-        b->len = 0;
-        b->data = nullptr;
-        b->older = b->newer = nullptr;
-        e = install_block (nn, b);
-        if (e != 0)
-            return e;
-        *blk = b;
-        return 0;
-      }
+        return install_empty_block (nn, idx, blk);
     size_t start = (size_t) (idx * HTTPFS_BLOCK_SIZE);
     size_t end = start + HTTPFS_BLOCK_SIZE - 1;
     if (nn->size >= 0 && (long long) end >= nn->size)
@@ -168,18 +180,7 @@ static int fetch_block (struct netnode *nn, uint64_t idx,
     {
         /* Beyond the resource: the caller learns the true size. */
         http_response_release (&resp);
-        b = malloc (sizeof *b);
-        if (b == nullptr)
-            return ENOMEM;
-        b->idx = idx;
-        b->len = 0;
-        b->data = nullptr;
-        b->older = b->newer = nullptr;
-        err = install_block (nn, b);
-        if (err != 0)
-            return err;
-        *blk = b;
-        return 0;
+        return install_empty_block (nn, idx, blk);
     }
 
     if (resp.status != 206)
