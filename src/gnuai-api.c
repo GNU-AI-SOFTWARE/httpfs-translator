@@ -31,6 +31,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <time.h>
@@ -53,6 +54,108 @@
  * spin the WANT_WRITE loop forever — bound it by a wall-clock
  * deadline AND a retry count. */
 #define SEND_MAX_RETRIES 10000
+
+/* --- Optional bearer-token authentication ----------------------------
+ * The API binds 127.0.0.1, but ANY local process can connect, and the
+ * request body is a verbatim command line for /orchestrate or /db.
+ * When a token is configured (env GNUAI_API_TOKEN, or file
+ * GNUAI_API_TOKEN_FILE, or /root/.gnuai-api-token when present), every
+ * request must carry "Authorization: Bearer <token>"; otherwise the
+ * request gets 401.  Without a configured token the API stays open
+ * (development default) and logs a one-time warning. */
+static char api_token[256];
+static int api_token_required;
+
+static void
+load_api_token (void)
+{
+  const char *env = getenv ("GNUAI_API_TOKEN");
+  const char *file = getenv ("GNUAI_API_TOKEN_FILE");
+  FILE *f;
+
+  api_token[0] = '\0';
+  if (env != NULL && env[0] != '\0')
+    {
+      snprintf (api_token, sizeof api_token, "%s", env);
+      api_token_required = 1;
+      return;
+    }
+  if (file == NULL)
+    {
+      if (access ("/root/.gnuai-api-token", R_OK) == 0)
+        file = "/root/.gnuai-api-token";
+      else
+        return;
+    }
+  f = fopen (file, "r");
+  if (f == NULL)
+    return;
+  if (fgets (api_token, sizeof api_token, f) != NULL)
+    {
+      size_t l = strlen (api_token);
+      while (l > 0 && (api_token[l - 1] == '\n' || api_token[l - 1] == '\r'))
+        api_token[--l] = '\0';
+      if (l > 0)
+        api_token_required = 1;
+    }
+  fclose (f);
+}
+
+/* constant-time compare over n bytes */
+static int
+ct_equal (const char *a, const char *b, size_t n)
+{
+  volatile unsigned char d = 0;
+  size_t i;
+  for (i = 0; i < n; i++)
+    d |= (unsigned char) a[i] ^ (unsigned char) b[i];
+  return d == 0;
+}
+
+/* Check the Authorization header of the raw request.  Returns 1 when
+   authorized (or no token configured), 0 otherwise. */
+static int
+check_auth (const char *req, size_t used)
+{
+  const char *p = req;
+  const char *end = req + used;
+  size_t tl;
+
+  if (!api_token_required)
+    return 1;
+  tl = strlen (api_token);
+  while (p < end)
+    {
+      const char *eol = memchr (p, '\n', (size_t) (end - p));
+      size_t linelen = eol != NULL ? (size_t) (eol - p) : (size_t) (end - p);
+
+      if (linelen > 14 && strncasecmp (p, "Authorization:", 14) == 0)
+        {
+          const char *v = p + 14;
+          const char *vend = p + linelen;
+          while (v < vend && (*v == ' ' || *v == '\t'))
+            v++;
+          if ((size_t) (vend - v) > 7
+              && strncasecmp (v, "Bearer ", 7) == 0)
+            {
+              v += 7;
+              while (v < vend && (*v == ' ' || *v == '\t'))
+                v++;
+              /* strip trailing CR */
+              if (vend > v && vend[-1] == '\r')
+                vend--;
+              if ((size_t) (vend - v) == tl)
+                return ct_equal (v, api_token, tl);
+              return 0;
+            }
+          return 0;
+        }
+      if (eol == NULL)
+        break;
+      p = eol + 1;
+    }
+  return 0;
+}
 
 static long
 now_ms (void)
@@ -309,6 +412,13 @@ main (int argc, char *argv[])
       perror ("listen");
       return 1;
     }
+  load_api_token ();
+  if (api_token_required)
+    fprintf (stderr, "gnuai-api: bearer-token auth ENABLED\n");
+  else
+    fprintf (stderr, "gnuai-api: WARNING no API token configured "
+             "(set GNUAI_API_TOKEN or /root/.gnuai-api-token): "
+             "the API is open to every local process\n");
   fprintf (stderr, "gnuai-api: listening on 127.0.0.1:%ld%s "
            "(orchestrate=%s db=%s)\n", port, opt_tls ? " [TLS]" : "",
            opt_orch, opt_db);
@@ -416,6 +526,18 @@ main (int argc, char *argv[])
 
           if (prc == 0)
             {
+              if (!check_auth (req, used))
+                {
+                  static const char r401[] =
+                    "HTTP/1.1 401 Unauthorized\r\n"
+                    "Content-Type: application/json\r\n"
+                    "Content-Length: 26\r\n"
+                    "Connection: close\r\n\r\n"
+                    "{\"error\": \"unauthorized\"}\n";
+                  send_all (&conn, r401, sizeof r401 - 1);
+                  done = 1;
+                  continue;
+                }
               size_t rlen = api_handle (method, path, body, body_len,
                                         opt_orch, opt_db,
                                         resp, sizeof resp);

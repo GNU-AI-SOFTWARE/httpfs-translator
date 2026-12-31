@@ -30,6 +30,9 @@
 #include <strings.h>
 
 #include <curl/curl.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
 
 /* ------------------------------------------------------------------
  * Constants
@@ -74,6 +77,63 @@ struct http_buf
     size_t cap;
 };
 
+/* SSRF guard (CURLOPT_OPENSOCKETFUNCTION): libcurl calls this for
+   EVERY connection it makes, including each redirect hop, with the
+   already-resolved address.  Refuse anything that is not global unicast:
+   loopback (the API itself lives on 127.0.0.1:8080), RFC1918, CGNAT,
+   link-local (incl. cloud metadata 169.254.169.254), IPv6 loopback /
+   ULA / link-local, and IPv4-mapped IPv6.  Web content fetched through
+   this translator must not reach internal services. */
+static int
+ssrf_open_socket (void *clientp, curlsocktype purpose,
+                  struct curl_sockaddr *addr)
+{
+    (void) clientp;
+    if (purpose != CURLSOCKTYPE_IPCXN)
+        return CURL_SOCKET_BAD;
+    if (addr->family == AF_INET)
+    {
+        const struct sockaddr_in *sin = (const struct sockaddr_in *) &addr->addr;
+        const uint32_t ip = ntohl (sin->sin_addr.s_addr);
+
+        if ((ip >> 24) == 0        /* 0.0.0.0/8 "this host" */
+            || (ip >> 24) == 10     /* 10.0.0.0/8 */
+            || (ip >> 24) == 127    /* 127.0.0.0/8 loopback */
+            || (ip >> 20) == 0xac1  /* 172.16.0.0/12 */
+            || (ip >> 16) == 0xc0a8 /* 192.168.0.0/16 */
+            || (ip >> 22) == 0x19  /* 100.64.0.0/10 CGNAT */
+            || (ip >> 16) == 0xa9fe /* 169.254.0.0/16 link-local/metadata */)
+            return CURL_SOCKET_BAD;
+    }
+    else if (addr->family == AF_INET6)
+    {
+        const struct sockaddr_in6 *sin6 =
+            (const struct sockaddr_in6 *) &addr->addr;
+        const uint8_t *b = sin6->sin6_addr.s6_addr;
+
+        /* IPv4-mapped (::ffff:a.b.c.d): check the embedded v4 addr */
+        if (b[0] == 0 && b[1] == 0 && b[2] == 0 && b[3] == 0 && b[4] == 0
+            && b[5] == 0 && b[6] == 0 && b[7] == 0 && b[8] == 0
+            && b[9] == 0 && b[10] == 0xff && b[11] == 0xff)
+        {
+            const uint32_t ip = ((uint32_t) b[12] << 24)
+                | ((uint32_t) b[13] << 16) | ((uint32_t) b[14] << 8) | b[15];
+            if ((ip >> 24) == 0 || (ip >> 24) == 10 || (ip >> 24) == 127
+                || (ip >> 20) == 0xac1 || (ip >> 16) == 0xc0a8
+                || (ip >> 22) == 0x19 || (ip >> 16) == 0xa9fe)
+                return CURL_SOCKET_BAD;
+            return CURL_SOCKET_BAD; /* mapped: refuse outright */
+        }
+        /* only global unicast 2000::/3; refuse ::1, ULA fc00::/7,
+           link-local fe80::/10 and everything else */
+        if ((b[0] & 0xe0) != 0x20)
+            return CURL_SOCKET_BAD;
+    }
+    else
+        return CURL_SOCKET_BAD;
+    return 0; /* CURL_SOCKET_OK */
+}
+
 /* buf_append — append n bytes to the buffer, growing it if needed.
    Returns 0 on success, -1 when memory is exhausted. */
 static int buf_append (struct http_buf *b, const char *bytes, size_t n)
@@ -83,8 +143,11 @@ static int buf_append (struct http_buf *b, const char *bytes, size_t n)
     if (b->len + n > b->cap)
     {
         size_t new_cap = b->cap > 0 ? b->cap : 256;
-        while (new_cap < b->len + n)
+        while (new_cap < b->len + n) {
+            if (new_cap > (size_t) -1 / 2)
+                return -1;   /* would wrap */
             new_cap *= 2;
+        }
 
         char *grown = realloc (b->data, new_cap);
         if (grown == nullptr)
@@ -280,6 +343,10 @@ static int http_get_impl (enum http_mode mode, const char *url,
     curl_easy_setopt (curl, CURLOPT_USERAGENT, HTTP_USER_AGENT);
     curl_easy_setopt (curl, CURLOPT_NOSIGNAL, 1L);        /* thread-safe  */
     curl_easy_setopt (curl, CURLOPT_FOLLOWLOCATION, 1L);   /* a browser   */
+    /* SSRF: only http/https URLs, and the open-socket callback refuses
+       internal/loopback destinations on every hop (redirects incl.) */
+    curl_easy_setopt (curl, CURLOPT_PROTOCOLS_STR, "http,https");
+    curl_easy_setopt (curl, CURLOPT_OPENSOCKETFUNCTION, ssrf_open_socket);
     curl_easy_setopt (curl, CURLOPT_MAXREDIRS, HTTP_MAX_REDIRECTS);
     curl_easy_setopt (curl, CURLOPT_CONNECTTIMEOUT, HTTP_CONNECT_TIMEOUT_S);
     curl_easy_setopt (curl, CURLOPT_TIMEOUT, HTTP_TOTAL_TIMEOUT_S);

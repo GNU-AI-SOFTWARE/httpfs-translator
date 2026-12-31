@@ -293,6 +293,9 @@ error_t netfs_get_dirents (struct iouser *cred, struct node *dir, int entry,
                 continue;
 
             size_t name_len = strlen (c->name);
+            if (name_len > 255)      /* d_namlen is a narrow field:
+                                        skip instead of truncating */
+                continue;
             size_t reclen = DIRENT_LEN (name_len);
 
             /* never write past the mmap'd DIRENTS_SIZE region, whatever

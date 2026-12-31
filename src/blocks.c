@@ -353,7 +353,9 @@ int read_blocks (struct netnode *nn, uint64_t offset, size_t *len,
             *len = 0;
             return 0;               /* EOF */
         }
-        if (offset + remaining > size)
+        /* overflow-safe: offset < size was checked above, so
+           size - offset cannot wrap */
+        if (remaining > size - offset)
             remaining = size - offset;
     }
 

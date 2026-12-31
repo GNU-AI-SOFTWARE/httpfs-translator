@@ -421,7 +421,10 @@ api_handle (const char *method, const char *path,
             const char *orch_node, const char *db_node,
             char *out, size_t out_cap)
 {
-  static char answer[API_REQ_MAX];
+  /* stack, not static: the trivfs front-end can serve concurrent
+     protids, and a static buffer would let requests clobber each
+     other's responses */
+  char answer[API_REQ_MAX];
   char cmd[API_REQ_MAX + 32];
   char nf[1200];               /* 404 body buffer, function scope:
                                   rbody may point at it after a goto */
