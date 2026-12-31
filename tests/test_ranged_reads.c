@@ -25,6 +25,8 @@
 #include "http.h"
 #include "test_helpers.h"
 
+/* loopback fixtures: allow the SSRF guard's private ranges for this
+   test binary only (production translators never set this) */
 #define TEST_PORT_RANGES 42833
 #define TEST_PORT_PLAIN 42834
 
@@ -37,6 +39,9 @@ static int failures = 0;
 
 int main (void)
 {
+    /* loopback fixture server: opt out of the SSRF private-range guard
+       for this test binary only */
+    setenv ("GNUAI_HTTP_ALLOW_PRIVATE", "1", 1);
     struct test_server *srv = nullptr;
     struct test_server *plain = nullptr;
     char url[64];

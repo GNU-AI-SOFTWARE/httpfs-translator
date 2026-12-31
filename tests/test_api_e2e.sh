@@ -16,7 +16,12 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 # shared VM/host environment: on the VM ORC=/orchestrate DB=/db; on a
 # Linux host both are emulated (file pairs + persistent engines + a
 # disposable PostgreSQL) by the orchestrator harness
-GNUAI_ROOT=${GNUAI_ROOT:-$(cd "$HERE/../.." && pwd)}
+# HERE is this repo's root (the cd above moved there), so the
+# checkout root is its parent
+GNUAI_ROOT=${GNUAI_ROOT:-$(cd "$HERE/.." && pwd)}
+# fall back to the checkout root when GNUAI_ROOT points elsewhere
+[ -f "$GNUAI_ROOT/orchestrator-translator/tests/e2e-env.sh" ] \
+    || GNUAI_ROOT=$(cd "$HERE/.." && pwd)
 . "$GNUAI_ROOT/orchestrator-translator/tests/e2e-env.sh"
 trap host_cleanup EXIT INT TERM
 

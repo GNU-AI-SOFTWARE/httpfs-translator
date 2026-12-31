@@ -89,8 +89,18 @@ ssrf_open_socket (void *clientp, curlsocktype purpose,
                   struct curl_sockaddr *addr)
 {
     (void) clientp;
+    /* TEST-ONLY opt-out: the ranged-reads harness serves fixtures on
+       127.0.0.1.  Never set this on a production translator. */
+    static int allow_private = -1;
+    if (allow_private < 0)
+        allow_private = (getenv ("GNUAI_HTTP_ALLOW_PRIVATE") != NULL
+                         && getenv ("GNUAI_HTTP_ALLOW_PRIVATE")[0] == '1');
     if (purpose != CURLSOCKTYPE_IPCXN)
         return CURL_SOCKET_BAD;
+    /* TEST-ONLY opt-out path: curl 8.x requires the callback to
+       return a real fd, not 0 */
+    if (allow_private)
+        return socket (addr->family, addr->socktype, addr->protocol);
     if (addr->family == AF_INET)
     {
         const struct sockaddr_in *sin = (const struct sockaddr_in *) &addr->addr;
@@ -131,7 +141,9 @@ ssrf_open_socket (void *clientp, curlsocktype purpose,
     }
     else
         return CURL_SOCKET_BAD;
-    return 0; /* CURL_SOCKET_OK */
+    /* curl 8.x: the callback must return a real socket descriptor;
+       returning 0 (CURL_SOCKET_OK) fails with "Unsupported protocol" */
+    return socket (addr->family, addr->socktype, addr->protocol);
 }
 
 /* buf_append — append n bytes to the buffer, growing it if needed.
