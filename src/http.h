@@ -31,6 +31,12 @@
 #include <stddef.h>
 #include <sys/types.h>
 
+/* Upper bound for any single downloaded body, in every request mode
+   (a full GET, or a ranged GET that the server answers with the
+   whole document): 256 MiB, the same limit the parser front-ends
+   (parserfs.h PFS_MAX_SOURCE_BYTES) apply to their source files. */
+constexpr long long HTTP_MAX_BODY_BYTES = 256LL * 1024 * 1024;
+
 /* ------------------------------------------------------------------
  * Data structures
  * ------------------------------------------------------------------ */

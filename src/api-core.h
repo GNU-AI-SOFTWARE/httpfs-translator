@@ -16,7 +16,9 @@
 /* Parse one HTTP request from REQ[0..len): request line
  * "METHOD PATH HTTP/x" then headers then body.  METHOD/PATH are
  * NUL-terminated copies; *BODY/*BODY_LEN point into REQ (not copied).
- * Returns 0 on success, -1 on malformed request. */
+ * Returns 0 on success, -1 on malformed request, -2 when the declared
+ * body exceeds API_REQ_MAX, -3 when the request is merely incomplete
+ * (more bytes may still arrive — do not answer 400 yet). */
 int api_parse_request (const char *req, size_t len,
                        char *method, size_t method_cap,
                        char *path, size_t path_cap,

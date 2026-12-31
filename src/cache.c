@@ -33,8 +33,11 @@
 
 /* One MRU list of nodes, each holding one hard reference.  Only
    cache_node takes node_cache_lock, always with the *new* node
-   locked; the eviction path may therefore block on the LRU
-   victim's locks without any risk of inversion. */
+   locked.  Evicted victims are NOT released under node_cache_lock
+   (netfs_nrele takes the victim's own lock, which would invert
+   against a thread holding a victim lock and wanting the cache
+   lock): they are collected on a private list and released after
+   node_cache_lock is dropped. */
 static pthread_mutex_t node_cache_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct node *cache_mru = nullptr;
 static struct node *cache_lru = nullptr;
@@ -45,6 +48,7 @@ static int cache_len = 0;
 void cache_node (struct node *np)
 {
     struct netnode *nn = np->nn;
+    struct node *deferred = nullptr;   /* evicted, to release unlocked */
 
     pthread_mutex_lock (&node_cache_lock);
 
@@ -58,7 +62,10 @@ void cache_node (struct node *np)
     netfs_nref (np);               /* the cache's own reference */
     cache_len++;
 
-    /* Evict the oldest entries beyond the maximum. */
+    /* Evict the oldest entries beyond the maximum.  The victim is
+       only unlinked here; its netfs_nrele (which takes the victim's
+       lock and may free it) is deferred until node_cache_lock has
+       been dropped, so no lock-order inversion is possible. */
     while (cache_len > HTTPFS_NODE_CACHE_MAX)
     {
         struct node *victim = cache_lru;
@@ -72,13 +79,22 @@ void cache_node (struct node *np)
             vn->cache_next->nn->cache_prev = vn->cache_prev;
         else
             cache_lru = vn->cache_prev;
-        vn->cache_prev = vn->cache_next = nullptr;
+        vn->cache_prev = nullptr;
+        vn->cache_next = deferred;  /* reuse as the deferred list link */
+        deferred = victim;
         cache_len--;
-
-        netfs_nrele (victim);     /* may free it, may not */
     }
 
     pthread_mutex_unlock (&node_cache_lock);
+
+    /* Release the evicted victims with no cache lock held. */
+    while (deferred != nullptr)
+    {
+        struct node *victim = deferred;
+        deferred = victim->nn->cache_next;
+        victim->nn->cache_next = nullptr;
+        netfs_nrele (victim);       /* may free it, may not */
+    }
 }
 
 /* ------------------------------------------------------------------

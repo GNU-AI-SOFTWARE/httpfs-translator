@@ -118,9 +118,17 @@ static void utf8_push (struct sbuf *s, unsigned long cp)
             sbuf_push (s, (char) (0xC0 | (cp >> 6)));
             sbuf_push (s, (char) (0x80 | (cp & 0x3F)));
         }
-    else
+    else if (cp < 0x10000)
         {
             sbuf_push (s, (char) (0xE0 | (cp >> 12)));
+            sbuf_push (s, (char) (0x80 | ((cp >> 6) & 0x3F)));
+            sbuf_push (s, (char) (0x80 | (cp & 0x3F)));
+        }
+    else
+        {
+            /* U+10000..U+10FFFF: four bytes (same policy as json.c). */
+            sbuf_push (s, (char) (0xF0 | (cp >> 18)));
+            sbuf_push (s, (char) (0x80 | ((cp >> 12) & 0x3F)));
             sbuf_push (s, (char) (0x80 | ((cp >> 6) & 0x3F)));
             sbuf_push (s, (char) (0x80 | (cp & 0x3F)));
         }
@@ -191,7 +199,13 @@ static void decode_entities (const char *raw, size_t n, struct sbuf *out)
                                 }
                         }
 
-                    if (ok && cp != 0)
+                    /* Same policy as json.c: a surrogate code point
+                       (D800-DFFF, only reachable through a numeric
+                       entity here) or anything beyond U+10FFFF is not
+                       a Unicode scalar value — copy the raw '&' verbatim
+                       like any other unknown entity. */
+                    if (ok && cp != 0 && cp <= 0x10FFFF
+                        && !(cp >= 0xD800 && cp <= 0xDFFF))
                         {
                             utf8_push (out, cp);
                             i += semi;

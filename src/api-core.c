@@ -48,7 +48,10 @@
 #define NODE_READ_TIMEOUT_MS 30000
 
 /* api_parse_request return codes: 0 = ok, -1 = malformed (answer 400),
- * -2 = declared body too large (answer 413). */
+ * -2 = declared body too large (answer 413), -3 = incomplete: the
+ * buffer holds a valid prefix but the request is not fully arrived yet
+ * (no CRLFCRLF yet, or the declared body is still missing bytes) —
+ * the caller should read more, not answer. */
 
 /* Copy s into dst as JSON string content (no surrounding quotes),
  * escaping per RFC 8259.  Returns the length written, or
@@ -116,13 +119,17 @@ api_parse_request (const char *req, size_t len,
     return -1;
 
   /* request line: METHOD SP PATH SP HTTP/x.y CRLF — the version is
-   * validated, only 1.0 and 1.1 are defined here */
+   * validated, only 1.0 and 1.1 are defined here.  A token that
+   * runs to the end of the buffer is not terminated yet: the request
+   * is merely incomplete (-3), more bytes may still arrive. */
   {
     size_t i = 0;
     while (i < len && req[i] != ' ' && req[i] != '\r' && req[i] != '\n')
       i++;
-    if (i == 0 || i >= method_cap || i >= len)
+    if (i == 0 || i >= method_cap)
       return -1;
+    if (i >= len)
+      return -3;                    /* request line not fully arrived */
     memcpy (method, req, i);
     method[i] = '\0';
     while (i < len && req[i] == ' ')
@@ -132,6 +139,8 @@ api_parse_request (const char *req, size_t len,
       i++;
     if (i == ps || i - ps >= path_cap)
       return -1;
+    if (i >= len)
+      return -3;                    /* request line not fully arrived */
     memcpy (path, req + ps, i - ps);
     path[i - ps] = '\0';
     /* skip the SP before the version, then require HTTP/1.0 or 1.1 */
@@ -140,6 +149,8 @@ api_parse_request (const char *req, size_t len,
     size_t vs = i;
     while (i < len && req[i] != '\r' && req[i] != '\n')
       i++;
+    if (i >= len)
+      return -3;                    /* version token unterminated */
     size_t vl = i - vs;
     if (vl != 8 || memcmp (req + vs, "HTTP/1.", 7) != 0
         || (req[vs + 7] != '0' && req[vs + 7] != '1'))
@@ -160,7 +171,8 @@ api_parse_request (const char *req, size_t len,
         p++;
       }
     if (he == NULL)
-      return -1;                    /* incomplete request */
+      return -3;                    /* incomplete: header block not
+                                       fully arrived yet */
     header_end = (size_t) (he - req) + 4;
 
     /* Header fields start AFTER the request line: a field name that
@@ -246,7 +258,8 @@ api_parse_request (const char *req, size_t len,
   }
 
   if (len < header_end + content_length)
-    return -1;                      /* truncated body */
+    return -3;                      /* incomplete: body still missing
+                                       bytes — read more, do not 400 */
   *body = req + header_end;
   *body_len = content_length;
   return 0;
@@ -350,8 +363,6 @@ node_roundtrip (const char *node, const char *cmd, size_t cmd_len,
            * not appended the answer yet — keep polling until the
            * timeout instead of returning an empty answer */
           if (strcmp (rpath, node) == 0)
-            break;
-          if (waited >= NODE_READ_TIMEOUT_MS)
             break;
           /* poll() on a regular file returns at once: sleep for real
            * or "waited" would inflate in a busy spin */

@@ -186,10 +186,15 @@ error_t netfs_attempt_lookup (struct iouser *user, struct node *dir,
             return 0;
           }
 
-        pthread_mutex_lock (&parent->lock);
-        netfs_nref (parent);
-        *np = parent;
+        /* Lock-order discipline: never take parent->lock while
+           holding dir->lock (a concurrent lookup inside the parent
+           takes the child's lock) — drop dir->lock first.  The
+           parent node is kept alive by DIR's own reference, so it
+           cannot vanish between the two. */
         pthread_mutex_unlock (&dir->lock);
+        netfs_nref (parent);
+        pthread_mutex_lock (&parent->lock);
+        *np = parent;
         return 0;
     }
 
@@ -242,11 +247,19 @@ error_t netfs_get_dirents (struct iouser *cred, struct node *dir, int entry,
         return ENOTDIR;
     }
 
-    /* A negative ENTRY would index names[] out of bounds below. */
+    /* A negative ENTRY would index names[] out of bounds below.
+       NENTRIES == -1 is the libnetfs "all entries" sentinel; any
+       other negative value is a client bug and must not flow into
+       the pagination arithmetic (*amt would go negative). */
     if (entry < 0 || entry >= NUM_ENTRIES || nentries == 0)
     {
         pthread_mutex_unlock (&dir->lock);
         return 0;
+    }
+    if (nentries < -1)
+    {
+        pthread_mutex_unlock (&dir->lock);
+        return EINVAL;
     }
 
     int nb = NUM_ENTRIES - entry;

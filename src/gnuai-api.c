@@ -364,25 +364,21 @@ main (int argc, char *argv[])
           long remain = deadline - now_ms ();
           if (remain <= 0)
             break;                  /* stalled client: give up */
+          /* no decrypted bytes buffered (TLS): wait for the socket,
+             but never past the deadline */
 #ifdef HAVE_OPENSSL
-          if (conn.ssl != NULL && SSL_pending (conn.ssl) <= 0)
+          int wait_sock = conn.ssl == NULL || SSL_pending (conn.ssl) <= 0;
+#else
+          const int wait_sock = 1;
+#endif
+          if (wait_sock)
             {
-              /* no decrypted bytes buffered: wait for the socket,
-                 but never past the deadline */
               struct pollfd pfd = { cfd, POLLIN, 0 };
               int pr = poll (&pfd, 1, (int) (remain > 30000 ? 30000
                                                              : remain));
               if (pr <= 0)
                 break;
             }
-#else
-          {
-            struct pollfd pfd = { cfd, POLLIN, 0 };
-            int pr = poll (&pfd, 1, (int) (remain > 30000 ? 30000 : remain));
-            if (pr <= 0)
-              break;
-          }
-#endif
           n = conn_read (&conn, req + used, sizeof req - 1 - used);
           if (n <= 0)
             break;
@@ -426,6 +422,13 @@ main (int argc, char *argv[])
               if (rlen > 0)
                 send_all (&conn, resp, rlen);
               done = 1;
+            }
+          else if (prc == -3)
+            {
+              /* incomplete (fragmented) request: keep reading, the
+               * rest may still arrive — only a malformed request
+               * gets an immediate 400 */
+              continue;
             }
           else
             {

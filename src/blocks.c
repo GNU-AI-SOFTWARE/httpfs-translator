@@ -68,17 +68,17 @@ int ensure_metadata (struct netnode *nn)
  * install_block — put a fetched window into the block cache,
  * evicting the oldest blocks when the per-node budget is exceeded.
    NN's res_lock must be held; BLK ownership is transferred to the
-   cache on success.  Returns 0, or ENOMEM after freeing BLK.
+   cache (on allocation failure BLK is freed here).
  */
-static int install_block (struct netnode *nn, struct httpfs_block *blk)
+static void install_block (struct netnode *nn, struct httpfs_block *blk)
 {
     if (nn->blocks == nullptr
         && hurd_ihash_create (&nn->blocks, HURD_IHASH_NO_LOCP) != 0)
-    {
+      {
         free (blk->data);
         free (blk);
-        return ENOMEM;
-    }
+        return;
+      }
 
     hurd_ihash_add (nn->blocks, (hurd_ihash_key_t) blk->idx, blk);
     blk->older = nn->block_newest;
@@ -114,8 +114,6 @@ static int install_block (struct netnode *nn, struct httpfs_block *blk)
         free (victim->data);
         free (victim);
     }
-
-    return 0;
 }
 
 /*
@@ -133,11 +131,12 @@ static int install_empty_block (struct netnode *nn, uint64_t idx,
     b->len = 0;
     b->data = nullptr;
     b->older = b->newer = nullptr;
-    int err = install_block (nn, b);
-    if (err != 0)
-        return err;
+    install_block (nn, b);
+    if (nn->blocks == nullptr)
+        return ENOMEM;              /* cache allocation failed, B freed */
     *out = b;
     return 0;
+}
 }
 
 /*
@@ -205,9 +204,9 @@ static int fetch_block (struct netnode *nn, uint64_t idx,
     resp.body = nullptr;
     http_response_release (&resp);  /* frees only the headers now */
 
-    err = install_block (nn, b);
-    if (err != 0)
-        return err;
+    install_block (nn, b);
+    if (nn->blocks == nullptr)
+        return ENOMEM;              /* cache allocation failed, BLK freed */
 
     *blk = b;
     return 0;
@@ -277,7 +276,17 @@ int ensure_content (struct netnode *nn)
         }
 
         /* 200 (server ignored the Range header) or any other
-           status: keep the whole body and read from it forever. */
+           status: keep the whole body and read from it forever.
+           A full body beyond the transport cap is refused rather
+           than buffered (http.c caps the download at
+           HTTP_MAX_BODY_BYTES; this is the second line of defense). */
+        if ((long long) resp.body_len > HTTP_MAX_BODY_BYTES)
+        {
+            http_response_release (&resp);
+            nn->content_err = EFBIG;
+            nn->state = RES_ERROR;
+            return EFBIG;
+        }
         nn->full = resp;
         if (nn->size < 0)
             nn->size = resp.size_total > 0 ? resp.size_total

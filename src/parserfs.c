@@ -31,6 +31,7 @@
 #include <errno.h>
 #include <error.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -102,6 +103,24 @@ static struct node *make_shell (struct doc_node *d)
 
     netfs_nref (np);                 /* our permanent reference */
     d->priv = np;
+    return np;
+}
+
+/* priv_lock — serializes the check-and-set of doc->priv: without it
+   two concurrent lookups of the same name could both see priv == NULL
+   and both build a shell, leaking one and overwriting priv. */
+static pthread_mutex_t priv_lock = PTHREAD_MUTEX_INITIALIZER;
+
+/* get_shell — return the libnetfs node of D, building it once. */
+static struct node *get_shell (struct doc_node *d)
+{
+    struct node *np;
+
+    pthread_mutex_lock (&priv_lock);
+    np = d->priv;
+    if (np == NULL)
+        np = make_shell (d);         /* sets d->priv */
+    pthread_mutex_unlock (&priv_lock);
     return np;
 }
 
@@ -178,7 +197,7 @@ error_t netfs_attempt_lookup (struct iouser *user, struct node *dir,
         {
             struct doc_node *pd = dn->doc->parent != NULL
                                   ? dn->doc->parent : dn->doc;
-            struct node *pnp = pd->priv != NULL ? pd->priv : make_shell (pd);
+            struct node *pnp = get_shell (pd);
 
             if (pnp == NULL)
                 {
@@ -190,8 +209,10 @@ error_t netfs_attempt_lookup (struct iouser *user, struct node *dir,
             if (pnp == dir)
                 return 0;   /* root's ".." is itself: dir stays locked,
                                re-locking it would self-deadlock */
-            pthread_mutex_lock (&pnp->lock);
+            /* Lock-order discipline: drop dir->lock before taking
+               pnp->lock, never the other way round. */
             pthread_mutex_unlock (&dir->lock);
+            pthread_mutex_lock (&pnp->lock);
             return 0;
         }
 
@@ -203,8 +224,7 @@ error_t netfs_attempt_lookup (struct iouser *user, struct node *dir,
         }
 
     /* Existing shell, or a fresh one. */
-    struct node *cnp = child->priv != NULL ? child->priv
-                        : make_shell (child);
+    struct node *cnp = get_shell (child);
     if (cnp == NULL)
         {
             pthread_mutex_unlock (&dir->lock);
@@ -376,7 +396,11 @@ void netfs_node_norefs (struct node *np)
     if (nn != nullptr)
         {
             if (nn->doc != nullptr)
-                nn->doc->priv = nullptr;
+                {
+                    pthread_mutex_lock (&priv_lock);
+                    nn->doc->priv = nullptr;
+                    pthread_mutex_unlock (&priv_lock);
+                }
             free (nn);
         }
 

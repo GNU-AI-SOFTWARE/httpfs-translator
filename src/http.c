@@ -289,6 +289,11 @@ static int http_get_impl (enum http_mode mode, const char *url,
     /* Accept transfer encodings; libcurl decodes them, so the body
        we keep is the decoded, raw payload. */
     curl_easy_setopt (curl, CURLOPT_ACCEPT_ENCODING, "gzip, deflate");
+    /* Cap the body in EVERY mode (a server that ignores Range answers
+       a ranged GET with the whole document): without this a single
+       GET could buffer an unbounded body in memory. */
+    curl_easy_setopt (curl, CURLOPT_MAXFILESIZE_LARGE,
+                     (curl_off_t) HTTP_MAX_BODY_BYTES);
 
     if (mode == HTTP_MODE_HEAD)
         curl_easy_setopt (curl, CURLOPT_NOBODY, 1L);
@@ -327,9 +332,11 @@ static int http_get_impl (enum http_mode mode, const char *url,
         case CURLE_COULDNT_CONNECT:     err = EHOSTUNREACH; break;
         case CURLE_RANGE_ERROR:         err = ERANGE;      break;
         case CURLE_FILESIZE_EXCEEDED:
-            /* Only HTTP_MODE_META caps the body: reaching the cap means
+            /* HTTP_MODE_META has its own small cap: reaching it means
                the headers are complete and only the body was too big —
-               publish the metadata. */
+               publish the metadata.  In the other modes the global
+               HTTP_MAX_BODY_BYTES cap was reached: the body is too
+               large to keep, report an error. */
             if (mode == HTTP_MODE_META)
                 rc = CURLE_OK;
             else
